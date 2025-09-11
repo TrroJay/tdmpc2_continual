@@ -1,0 +1,94 @@
+
+Pinned packages:
+
+  - python=3.9
+
+
+Transaction
+
+  Prefix: /opt/conda/envs/tdmpc2
+
+  Updating specs:
+
+   - tensorflow
+
+
+  Package                       Version  Build                    Channel         Size
+────────────────────────────────────────────────────────────────────────────────────────
+  Install:
+────────────────────────────────────────────────────────────────────────────────────────
+
+  + absl-py                       2.1.0  py39h06a4308_0           pkgs/main      194kB
+  + astunparse                    1.6.3  py_0                     pkgs/main       17kB
+  + cuda-crt-tools             12.4.131  h06a4308_0               pkgs/main       25kB
+  + cuda-nvcc-tools            12.4.131  h99ab3db_0               pkgs/main       26MB
+  + cuda-nvvm-tools            12.4.131  h6a678d5_0               pkgs/main       13MB
+  + cudnn                      9.1.1.17  cuda12_1                 pkgs/main      501MB
+  + flatbuffers                 24.3.25  h6a678d5_0               pkgs/main        2MB
+  + gast                          0.6.0  pyhd3eb1b0_0             pkgs/main       26kB
+  + google-pasta                  0.2.0  pyhd3eb1b0_0             pkgs/main       47kB
+  + grpcio                       1.71.0  py39h6a678d5_0           pkgs/main        1MB
+  + h5py                         3.14.0  py39he0d80d8_0           pkgs/main        1MB
+  + hdf5                         1.14.5  h2b7332f_2               pkgs/main        6MB
+  + importlib-metadata            8.5.0  py39h06a4308_0           pkgs/main       45kB
+  + keras                         3.6.0  py39h06a4308_0           pkgs/main        2MB
+  + libabseil                20250127.0  cxx17_h6a678d5_0         pkgs/main        1MB
+  + libgfortran-ng               11.2.0  h00389a5_1               pkgs/main       20kB
+  + libgfortran5                 11.2.0  h1234567_1               pkgs/main        2MB
+  + libgrpc                      1.71.0  h2d74bed_0               pkgs/main        9MB
+  + libprotobuf                  5.29.3  h3cdef7c_1               pkgs/main        4MB
+  + libre2-11                2024.07.02  h6a678d5_0               pkgs/main      227kB
+  + markdown                        3.8  py39h06a4308_0           pkgs/main      150kB
+  + markdown-it-py                2.2.0  py39h06a4308_1           pkgs/main      116kB
+  + mdurl                         0.1.0  py39h06a4308_0           pkgs/main       18kB
+  + ml_dtypes                     0.5.1  py39hc74f9fe_0           pkgs/main      307kB
+  + mpi                             1.0  mpich                    pkgs/main       14kB
+  + mpi4py                        4.0.3  py39hb6b6513_0           pkgs/main      974kB
+  + mpich                         4.1.1  hbae89fd_0               pkgs/main       21MB
+  + namex                         0.1.0  py39h06a4308_0           pkgs/main       16kB
+  + nccl                       2.21.5.1  ha515578_0               pkgs/main      132MB
+  + opt_einsum                    3.3.0  pyhd3eb1b0_1             pkgs/main       59kB
+  + optree                       0.14.1  py39hdb19cb5_0           pkgs/main      399kB
+  + packaging                      25.0  py39h06a4308_0           pkgs/main      176kB
+  + protobuf                     5.29.3  py39he621ea3_0           pkgs/main      607kB
+  + pygments                     2.19.1  py39h06a4308_0           pkgs/main        2MB
+  + python-flatbuffers          24.3.25  py39h06a4308_0           pkgs/main       56kB
+  + re2                      2024.07.02  hdb19cb5_0               pkgs/main       26kB
+  + rich                         13.9.4  py39h06a4308_0           pkgs/main      481kB
+  + six                          1.17.0  py39h06a4308_0           pkgs/main       31kB
+  + snappy                        1.2.1  h6a678d5_0               pkgs/main       47kB
+  + tensorboard                  2.18.0  py39h06a4308_0           pkgs/main        6MB
+  + tensorboard-data-server       0.7.0  py39h52d8a92_1           pkgs/main        4MB
+  + tensorflow                   2.18.1  cuda124py39ha1f05a4_200  pkgs/main       41kB
+  + tensorflow-base              2.18.1  cuda124py39h3f6300c_200  pkgs/main      510MB
+  + termcolor                     2.1.0  py39h06a4308_0           pkgs/main       12kB
+  + typing-extensions            4.15.0  py39h06a4308_0           pkgs/main       11kB
+  + werkzeug                      3.1.3  py39h06a4308_0           pkgs/main      332kB
+  + wrapt                        1.17.0  py39h5eee18b_0           pkgs/main       55kB
+  + zipp                         3.21.0  py39h06a4308_0           pkgs/main       27kB
+
+  Downgrade:
+────────────────────────────────────────────────────────────────────────────────────────
+
+  - cuda-opencl                 12.9.19  0                        nvidia        Cached
+  + cuda-opencl                12.4.127  h6a678d5_0               pkgs/main       29kB
+  - cuda-version                   12.9  3                        nvidia        Cached
+  + cuda-version                   12.4  hbda6634_3               pkgs/main       20kB
+  - libcufile                  1.14.1.1  4                        nvidia        Cached
+  + libcufile                   1.9.1.3  h99ab3db_1               pkgs/main        1MB
+  - libcurand                10.3.10.19  0                        nvidia        Cached
+  + libcurand                10.3.5.147  h99ab3db_1               pkgs/main       44MB
+  - libnvfatbin                 12.9.82  0                        nvidia        Cached
+  + libnvfatbin                12.4.127  h7934f7d_2               pkgs/main      878kB
+
+  Summary:
+
+  Install: 48 packages
+  Downgrade: 5 packages
+
+  Total download: 1GB
+
+────────────────────────────────────────────────────────────────────────────────────────
+
+
+Confirm changes: [Y/n] 
