@@ -181,7 +181,10 @@ class SAC:
             + self.critic2.common_variables
         )
 
-        self.optimizer = tf.keras.optimizers.Adam(learning_rate=lr)
+        # note: change the optimizer to legacy version to support clipnorm
+        # self.optimizer = tf.keras.optimizers.Adam(learning_rate=lr)
+        self.optimizer = tf.keras.optimizers.legacy.Adam(learning_rate=lr)
+
 
         # For reference on automatic alpha tuning, see
         # "Automating Entropy Adjustment for Maximum Entropy" section
@@ -531,6 +534,10 @@ class SAC:
 
     def run(self):
         """A method to run the SAC training, after the object has been created."""
+
+        print("GPU Available: ", tf.config.list_physical_devices('GPU'))
+        print("GPU being used: ", tf.test.is_gpu_available())   
+        
         self.start_time = time.time()
         obs, episode_return, episode_len = self.env.reset(), 0, 0
 

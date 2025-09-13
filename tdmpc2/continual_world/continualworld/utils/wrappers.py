@@ -30,7 +30,12 @@ class SuccessCounter(gym.Wrapper):
 
     def reset(self, **kwargs) -> np.ndarray:
         self.current_success = False
-        return self.env.reset(**kwargs)
+        result = self.env.reset(**kwargs)
+        if isinstance(result, tuple):
+            obs, info = result
+        else:
+            obs = result
+        return obs
 
 
 class OneHotAdder(gym.Wrapper):
@@ -61,11 +66,16 @@ class OneHotAdder(gym.Wrapper):
         return np.concatenate([obs, self.to_append])
 
     def step(self, action: Any) -> Tuple[np.ndarray, float, bool, Dict]:
-        obs, reward, done, info = self.env.step(action)
+        obs, reward, done,  info = self.env.step(action)
         return self._append_one_hot(obs), reward, done, info
 
     def reset(self, **kwargs) -> np.ndarray:
-        return self._append_one_hot(self.env.reset(**kwargs))
+        result = self.env.reset(**kwargs)
+        if isinstance(result, tuple):
+            obs, info = result
+        else:
+            obs = result
+        return self._append_one_hot(obs)
 
 
 class RandomizationWrapper(gym.Wrapper):
@@ -105,4 +115,9 @@ class RandomizationWrapper(gym.Wrapper):
             )
             self.env._last_rand_vec = rand_vec
 
-        return self.env.reset(**kwargs)
+        result = self.env.reset(**kwargs)
+        if isinstance(result, tuple):
+            obs, info = result
+        else:
+            obs = result
+        return obs
