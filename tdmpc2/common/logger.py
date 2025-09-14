@@ -111,6 +111,7 @@ class Logger:
 		self._model_dir = make_dir(self._log_dir / "models")
 		self._save_csv = cfg.save_csv
 		self._save_agent = cfg.save_agent
+		self._save_buffer = cfg.save_buffer
 		self._group = cfg_to_group(cfg)
 		self._seed = cfg.seed
 		self._eval = []
@@ -171,6 +172,54 @@ class Logger:
 			print(colored(f"Failed to save model: {e}", "red"))
 		if self._wandb:
 			self._wandb.finish()
+
+	def save_checkpoint(self, stage, agent=None, buffer=None):
+		"""
+		Save checkpoint including agent model and buffer data.
+		
+		Args:
+			stage: Training stage identifier (e.g., step number, task name)
+			agent: Agent object to save model parameters
+			buffer: Buffer object to save experience data
+		"""
+		if not (self._save_agent or self._save_buffer):
+			print(colored("Checkpoint saving is disabled in config.", "yellow"))
+			return
+			
+		checkpoint_dir = make_dir(self._log_dir / "checkpoints" / f"stage_{stage}")
+		
+		# Save agent model parameters
+		if self._save_agent and agent is not None:
+			try:
+				agent_path = checkpoint_dir / f"agent_{stage}.pt"
+				agent.save(agent_path)
+				print(colored(f"Saved agent checkpoint to {agent_path}", "green"))
+				
+				# Upload to wandb if enabled
+				if self._wandb:
+					artifact = self._wandb.Artifact(
+						f"{self._group}-{self._seed}-checkpoint-{stage}",
+						type='checkpoint',
+					)
+					artifact.add_file(agent_path)
+					self._wandb.log_artifact(artifact)
+					
+			except Exception as e:
+				print(colored(f"Failed to save agent checkpoint: {e}", "red"))
+		
+		# Save buffer data
+		if self._save_buffer and buffer is not None:
+			try:
+				buffer_path = checkpoint_dir / f"buffer_{stage}.pt"
+				buffer.save_buffer(buffer_path, stage)
+				print(colored(f"Saved buffer checkpoint to {buffer_path}", "green"))
+					
+			except Exception as e:
+				print(colored(f"Failed to save buffer checkpoint: {e}", "red"))
+		
+		print(colored(f"Checkpoint saved for stage {stage}", "blue", attrs=["bold"]))
+
+
 
 	def _format(self, key, value, ty):
 		if ty == "int":

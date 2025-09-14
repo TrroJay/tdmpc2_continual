@@ -113,3 +113,60 @@ class Buffer():
 		"""Sample a batch of subsequences from the buffer."""
 		td = self._buffer.sample().view(-1, self.cfg.horizon+1).permute(1, 0)
 		return self._prepare_batch(td)
+	
+	# note: save the buffer to disk for continual learning
+	def save_buffer(self, filepath, step):
+		"""Save the current buffer state to disk for continual learning."""
+		if hasattr(self, '_buffer'):
+			# Create checkpoint dictionary with buffer data and metadata
+			checkpoint = {
+				'buffer_data': self._buffer._storage._storage,  # The actual data storage
+				'num_eps': self._num_eps,
+				'capacity': self._capacity,
+				'step': step,
+				'cfg': self.cfg,
+				'storage_device': str(self._storage_device),
+			}
+			# Save to specified filepath
+			torch.save(checkpoint, filepath)
+			print(f'Saved buffer checkpoint with {self._num_eps} episodes to {filepath}')
+		else:
+			print(f'Warning: No buffer data to save at step {step}')
+			
+	def load_buffer_checkpoint(self, filepath):
+		"""Load buffer state from a checkpoint file for continual learning."""
+		try:
+			checkpoint = torch.load(filepath, map_location='cpu')
+			print(f'Loading buffer checkpoint from {filepath}')
+			
+			# Validate checkpoint structure
+			required_keys = ['buffer_data', 'num_eps', 'capacity', 'step', 'cfg']
+			for key in required_keys:
+				if key not in checkpoint:
+					raise ValueError(f'Missing key "{key}" in checkpoint file')
+			
+			# Restore buffer state
+			if self.cfg.resume:
+				self._num_eps = checkpoint['num_eps']
+				self._capacity = checkpoint['capacity']
+			else:
+				self._num_eps = 0
+				self._capacity = checkpoint['capacity']
+			
+			# Initialize buffer if not already done
+			if not hasattr(self, '_buffer'):
+				# Create a dummy tensordict for initialization
+				dummy_td = checkpoint['buffer_data'][0:1] if len(checkpoint['buffer_data']) > 0 else None
+				if dummy_td is not None:
+					self._buffer = self._init(dummy_td)
+			
+			# Restore the actual data
+			self._buffer._storage._storage = checkpoint['buffer_data']
+			
+			print(f'Successfully loaded buffer with {self._num_eps} episodes from step {checkpoint["step"]}')
+			return True
+			
+		except Exception as e:
+			print(f'Failed to load buffer checkpoint from {filepath}: {e}')
+			return False
+
