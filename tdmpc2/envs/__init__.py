@@ -2,6 +2,7 @@ from copy import deepcopy
 import warnings
 
 import gymnasium as gym
+import logging
 
 from envs.wrappers.multitask import MultitaskWrapper
 from envs.wrappers.tensor import TensorWrapper
@@ -60,17 +61,24 @@ def make_env(cfg):
 	"""
 	Make an environment for TD-MPC2 experiments.
 	"""
-	gym.logger.set_level(40)
+	logging.getLogger("gym").setLevel(logging.ERROR)
 	if cfg.multitask:
 		env = make_multitask_env(cfg)
 
 	else:
 		env = None
-		for fn in [make_dm_control_env, make_maniskill_env, make_metaworld_env, make_myosuite_env, make_mujoco_env]:
+		# for fn in [make_dm_control_env, make_maniskill_env, make_metaworld_env, make_myosuite_env, make_mujoco_env]:
+		# 	try:
+		# 		env = fn(cfg)
+		# 	except ValueError:
+		# 		pass
+		for fn in [make_metaworld_env]:
 			try:
+				print("Trying:", fn)
 				env = fn(cfg)
-			except ValueError:
-				pass
+				print("Success:", env)
+			except ValueError as e:
+				print("Failed with ValueError:", e)
 		if env is None:
 			raise ValueError(f'Failed to make environment "{cfg.task}": please verify that dependencies are installed and that the task exists.')
 		env = TensorWrapper(env)

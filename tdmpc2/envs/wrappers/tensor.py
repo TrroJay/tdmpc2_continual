@@ -40,3 +40,7 @@ class TensorWrapper(gym.Wrapper):
 		info['success'] = float(info['success'])
 		info['terminated'] = torch.tensor(float(info['terminated']))
 		return self._obs_to_tensor(obs), torch.tensor(reward, dtype=torch.float32), done, info
+
+	@property
+	def max_episode_steps(self):
+		return getattr(self.env, "max_episode_steps", None)

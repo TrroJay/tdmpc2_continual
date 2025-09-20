@@ -111,7 +111,8 @@ class Logger:
 		self._model_dir = make_dir(self._log_dir / "models")
 		self._save_csv = cfg.save_csv
 		self._save_agent = cfg.save_agent
-		self._save_buffer = cfg.save_buffer
+		self._save_checkpoint_steps = cfg.save_checkpoint_steps
+		self._save_buffer= cfg.save_buffer
 		self._group = cfg_to_group(cfg)
 		self._seed = cfg.seed
 		self._eval = []
