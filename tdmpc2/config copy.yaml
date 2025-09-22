@@ -2,7 +2,7 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: mw-push-back
+task: dog-run
 obs: state
 episodic: false
 
@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 1_000_000
-exp_name: default
+exp_name: test1
 data_dir: ???
 
 # planning
@@ -64,16 +64,14 @@ dropout: 0.01
 simnorm_dim: 8
 
 # logging
-wandb_project: ???
-wandb_entity: ???
+wandb_project: tdmpc2-metaworld
+wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: true
+enable_wandb: false
 save_csv: true
 
-
-
 # misc
-compile: true
+compile: false
 save_video: true
 save_agent: true
 seed: 1
@@ -92,5 +90,6 @@ episode_lengths: ???
 seed_steps: ???
 bin_size: ???
 
-
-
+# personalized
+save_buffer: true
+save_checkpoint_steps: 50000

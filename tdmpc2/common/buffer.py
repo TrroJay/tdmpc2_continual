@@ -119,17 +119,18 @@ class Buffer():
 		"""Save the current buffer state to disk for continual learning."""
 		if hasattr(self, '_buffer'):
 			# Create checkpoint dictionary with buffer data and metadata
+			cfg_dict = self.cfg.__dict__ if hasattr(self.cfg, '__dict__') else dict(self.cfg)
 			checkpoint = {
 				'buffer_data': self._buffer._storage._storage,  # The actual data storage
 				'num_eps': self._num_eps,
 				'capacity': self._capacity,
 				'step': step,
-				'cfg': self.cfg,
+				'cfg': cfg_dict,
 				'storage_device': str(self._storage_device),
 			}
 			# Save to specified filepath
 			torch.save(checkpoint, filepath)
-			print(f'Saved buffer checkpoint with {self._num_eps} episodes to {filepath}')
+			# print(f'Saved buffer checkpoint with {self._num_eps} episodes to {filepath}')
 		else:
 			print(f'Warning: No buffer data to save at step {step}')
 			

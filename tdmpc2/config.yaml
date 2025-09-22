@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 1_000_000
-exp_name: default
+exp_name: test1
 data_dir: ???
 
 # planning
@@ -92,4 +92,4 @@ bin_size: ???
 
 # personalized
 save_buffer: true
-save_checkpoint_steps: 100 
+save_checkpoint_steps: 50000

@@ -33,9 +33,7 @@ class MetaWorldWrapper(gym.Wrapper):
 		return self.env.unwrapped
 
 	def render(self, *args, **kwargs):
-		return self.env.render(
-			offscreen=True, resolution=(384, 384), camera_name=self.camera_name
-		).copy()
+		return self.env.render().copy()
 
 
 def make_env(cfg):
@@ -47,7 +45,7 @@ def make_env(cfg):
 	if env_id not in ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE:
 		raise ValueError('Unknown task:', cfg.task)
 	assert cfg.obs == 'state', 'This task only supports state observations.'
-	env = ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE[env_id](seed=cfg.seed)
+	env = ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE[env_id](seed=cfg.seed, render_mode='rgb_array')
 	env = MetaWorldWrapper(env, cfg)
 	env = Timeout(env, max_episode_steps=100)
 	return env
