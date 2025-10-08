@@ -2,7 +2,7 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: dog-run
+task: ["push-back-v3","reach-v3","button-press-v3"]
 obs: state
 episodic: false
 
@@ -12,7 +12,7 @@ eval_episodes: 10
 eval_freq: 50000
 
 # training
-steps: 10_000_000
+steps: 2_000_000
 batch_size: 256
 reward_coef: 0.1
 value_coef: 0.1
@@ -26,8 +26,8 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 1_000_000
-exp_name: test1
+buffer_size: 2_000_000
+exp_name: continual1
 data_dir: ???
 
 # planning
@@ -67,7 +67,7 @@ simnorm_dim: 8
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: false
+enable_wandb: true
 save_csv: true
 
 # misc
@@ -91,5 +91,9 @@ seed_steps: ???
 bin_size: ???
 
 # personalized
-save_buffer: true
-save_checkpoint_steps: 50000
+# save_buffer: true
+# save_checkpoint_steps: 500000
+
+# continual learning
+continual_world: true
+data_dir_continual: []

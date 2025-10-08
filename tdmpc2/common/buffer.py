@@ -20,7 +20,7 @@ class Buffer():
 			traj_key='episode',
 			truncated_key=None,
 			strict_length=True,
-			cache_values=cfg.multitask,
+			cache_values=cfg.multitask or cfg.continual_world,
 		)
 		self._batch_size = cfg.batch_size * (cfg.horizon+1)
 		self._num_eps = 0
@@ -157,6 +157,7 @@ class Buffer():
 			# Initialize buffer if not already done
 			if not hasattr(self, '_buffer'):
 				# Create a dummy tensordict for initialization
+				assert False, "Buffer loading requires at least one episode in the checkpoint."
 				dummy_td = checkpoint['buffer_data'][0:1] if len(checkpoint['buffer_data']) > 0 else None
 				if dummy_td is not None:
 					self._buffer = self._init(dummy_td)

@@ -74,7 +74,7 @@ save_csv: true
 compile: false
 save_video: true
 save_agent: true
-seed: 1
+seed: 42
 
 # convenience
 work_dir: ???
@@ -92,4 +92,4 @@ bin_size: ???
 
 # personalized
 save_buffer: true
-save_checkpoint_steps: 50000
+save_checkpoint_steps: 500000

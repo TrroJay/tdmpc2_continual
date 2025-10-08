@@ -122,7 +122,7 @@ class OnlineTrainer(Trainer):
 					_train_metrics = self.agent.update(self.buffer)
 				train_metrics.update(_train_metrics)
 
-			if self._step % self.cfg.save_checkpoint_steps == 0 and self._step > 0:
+			if (self._step % self.cfg.save_checkpoint_steps == 0 or self._step==50000)and self._step > 0:
 				self.logger.save_checkpoint(
 					stage=self._step,
 					agent=self.agent,

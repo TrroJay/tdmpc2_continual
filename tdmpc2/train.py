@@ -17,13 +17,14 @@ from envs import make_env
 from tdmpc2 import TDMPC2
 from trainer.offline_trainer import OfflineTrainer
 from trainer.online_trainer import OnlineTrainer
+from trainer.offline_continual_trainer import OfflineContinualTrainer
 from common.logger import Logger
 
 torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision('high')
 
 
-@hydra.main(config_name='config_mw_pushback', config_path='.')
+@hydra.main(config_name='config_continual', config_path='.')
 def train(cfg: dict):
 	"""
 	Script for training single-task / multi-task TD-MPC2 agents.
@@ -41,6 +42,8 @@ def train(cfg: dict):
 		$ python train.py task=mt80 model_size=48
 		$ python train.py task=mt30 model_size=317
 		$ python train.py task=dog-run steps=7000000
+
+		$ python train.py task=cw5 model_size=5 continual_world=True
 	```
 	"""
 	assert torch.cuda.is_available()
@@ -49,7 +52,12 @@ def train(cfg: dict):
 	set_seed(cfg.seed)
 	print(colored('Work dir:', 'yellow', attrs=['bold']), cfg.work_dir)
 
-	trainer_cls = OfflineTrainer if cfg.multitask else OnlineTrainer
+	if cfg.multitask:
+		trainer_cls = OfflineTrainer
+	elif cfg.continual_world:
+		trainer_cls = OfflineContinualTrainer
+	else:
+		trainer_cls = OnlineTrainer
 	trainer = trainer_cls(
 		cfg=cfg,
 		env=make_env(cfg),

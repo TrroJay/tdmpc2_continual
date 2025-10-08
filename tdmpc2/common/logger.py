@@ -271,6 +271,44 @@ class Logger:
 			print(colored(f'  {"metaworld":<22}\tR: {metaworld_reward:.01f}', 'yellow', attrs=['bold']))
 			print(colored(f'  {"metaworld":<22}\tS: {metaworld_success:.02f}', 'yellow', attrs=['bold']))
 
+	def pprint_continual(self, d, cfg, current_task=None, task_num=None):
+		"""Pretty-print evaluation metrics during continual training.
+
+		Arguments:
+			 d: dict of metrics, expected to contain keys like 'episode_reward+<task>' and 'episode_success+<task>'.
+			 cfg: configuration object (provides task lists and task set info).
+			 current_task: (optional) index (1-based) of the currently training task for display.
+			 task_num: (optional) total number of tasks for display.
+		"""
+		header = f'Evaluated agent on {len(cfg.tasks)} tasks'
+		if current_task is not None and task_num is not None:
+			header = f'{header} - seen {current_task}/{task_num} tasks'
+		print(colored(header+':', 'yellow', attrs=['bold']))
+
+		metaworld_reward = []
+		metaworld_success = []
+		# Print per-task metrics; also collect lists for averages
+		for k, v in d.items():
+			if '+' not in k:
+				continue
+			task = k.split('+')[1]
+			if task in TASK_SET['cw10']:
+				# Meta-World tasks: show reward or success appropriately
+				if k.startswith('episode_reward'):
+					metaworld_reward.append(v)
+				elif k.startswith('episode_success'):
+					metaworld_success.append(v)
+					print(colored(f'  {task:<22}\tS: {v:.02f}', 'yellow'))
+
+		# Compute and print averages similar to pprint_multitask
+		if cfg.task == 'cw5' or cfg.task == 'cw10':
+			metaworld_reward = np.nanmean(metaworld_reward) if len(metaworld_reward) > 0 else float('nan')
+			metaworld_success = np.nanmean(metaworld_success) if len(metaworld_success) > 0 else float('nan')
+			d['episode_reward+avg_metaworld'] = metaworld_reward
+			d['episode_success+avg_metaworld'] = metaworld_success
+			print(colored(f'  {"metaworld":<22}\tR: {metaworld_reward:.01f}', 'yellow', attrs=['bold']))
+			print(colored(f'  {"metaworld":<22}\tS: {metaworld_success:.02f}', 'yellow', attrs=['bold']))
+
 	def log(self, d, category="train"):
 		assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
 		if self._wandb:
@@ -286,6 +324,6 @@ class Logger:
 			keys = ["step", "episode_reward"]
 			self._eval.append(np.array([d[keys[0]], d[keys[1]]]))
 			pd.DataFrame(np.array(self._eval)).to_csv(
-				self._log_dir / "eval.csv", header=keys, index=None
+				self._log_dir / "eval.csv", header=keys, index=False
 			)
 		self._print(d, category)
