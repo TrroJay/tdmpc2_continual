@@ -2,7 +2,7 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: ["push-back-v3","reach-v3","button-press-v3"]
+task: cw5
 obs: state
 episodic: false
 

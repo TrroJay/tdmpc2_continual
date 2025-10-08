@@ -76,6 +76,7 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
 		cfg.task_dim = 96 if cfg.task == 'mt80' or cfg.get('model_size', 5) in {1, 317} else 64
 	else:
 		cfg.task_dim = 0
+		
 	cfg.tasks = TASK_SET.get(cfg.task, [cfg.task])
 
 	

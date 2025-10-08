@@ -43,7 +43,7 @@ def train(cfg: dict):
 		$ python train.py task=mt30 model_size=317
 		$ python train.py task=dog-run steps=7000000
 
-		$ python train.py task=cw5 model_size=5 continual_world=True
+		$ python train.py task=cw5 model_size=5
 	```
 	"""
 	assert torch.cuda.is_available()
@@ -52,10 +52,10 @@ def train(cfg: dict):
 	set_seed(cfg.seed)
 	print(colored('Work dir:', 'yellow', attrs=['bold']), cfg.work_dir)
 
-	if cfg.multitask:
-		trainer_cls = OfflineTrainer
-	elif cfg.continual_world:
+	if cfg.continual_world:
 		trainer_cls = OfflineContinualTrainer
+	elif cfg.multitask:
+		trainer_cls = OfflineTrainer
 	else:
 		trainer_cls = OnlineTrainer
 	trainer = trainer_cls(

@@ -62,6 +62,7 @@ def make_env(cfg):
 	Make an environment for TD-MPC2 experiments.
 	"""
 	logging.getLogger("gym").setLevel(logging.ERROR)
+
 	if cfg.multitask:
 		env = make_multitask_env(cfg)
 
