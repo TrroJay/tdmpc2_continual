@@ -77,7 +77,7 @@ class OfflineContinualTrainer(Trainer):
 			task_name = task_name[:-3]
 		if not task_name.startswith('mw-'):
 			task_name = 'mw-' + task_name
-		base_logs = Path.cwd() / 'logs'
+		base_logs = Path.cwd() / '../../../' / 'logs'
 
 		# helper: extract numeric stage/buffer id from path for numeric sorting
 		def stage_key(p):
@@ -93,7 +93,8 @@ class OfflineContinualTrainer(Trainer):
 		# If a specific track_size is provided, prefer buffer_<track_size>.pt files
 		buffer_fps = []
 		if track_size is not None:
-			specific_pattern = str(base_logs / task_name / '**' / 'checkpoints' / f'stage_{track_size}' / f'buffer_{track_size}.pt')
+			specific_pattern = str(base_logs / task_name / '**' / '**' / 'checkpoints' / f'stage_{track_size}' / f'buffer_{track_size}.pt')
+			# print(f'Searching for buffer file matching track_size={track_size} with pattern: {specific_pattern}')
 			buffer_fps = sorted(glob(specific_pattern, recursive=True))
 			if not buffer_fps:
 				print(f'No buffer file matching track_size={track_size} for task "{task_name}", falling back to any buffer_*.pt')
@@ -181,7 +182,7 @@ class OfflineContinualTrainer(Trainer):
 			# increment current task index (1-based count for display)
 			self.current_task += 1
 			# load dataset for this task (may set self.buffer)
-			self._load_dataset(task)
+			self._load_dataset(task=task, track_size=self.cfg.buffer_size)
 			# train on the current task and get steps run
 			steps_run = self._train(task)
 			cumulative_steps += steps_run

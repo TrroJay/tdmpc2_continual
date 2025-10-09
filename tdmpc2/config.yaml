@@ -93,3 +93,5 @@ bin_size: ???
 # personalized
 save_buffer: true
 save_checkpoint_steps: 50000
+
+continual_world: false

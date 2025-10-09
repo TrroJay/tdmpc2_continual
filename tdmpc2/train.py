@@ -51,11 +51,13 @@ def train(cfg: dict):
 	cfg = parse_cfg(cfg)
 	set_seed(cfg.seed)
 	print(colored('Work dir:', 'yellow', attrs=['bold']), cfg.work_dir)
-
+	
 	if cfg.continual_world:
 		trainer_cls = OfflineContinualTrainer
+		print("Continual World Training")
 	elif cfg.multitask:
 		trainer_cls = OfflineTrainer
+		print("Multi-task Training")
 	else:
 		trainer_cls = OnlineTrainer
 	trainer = trainer_cls(
