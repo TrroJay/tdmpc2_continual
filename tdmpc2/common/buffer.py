@@ -2,7 +2,8 @@ import torch
 from tensordict.tensordict import TensorDict
 from torchrl.data.replay_buffers import ReplayBuffer, LazyTensorStorage
 from torchrl.data.replay_buffers.samplers import SliceSampler
-
+import argparse
+import numpy as np
 
 class Buffer():
 	"""
@@ -164,79 +165,6 @@ class Buffer():
 			data = checkpoint['buffer_data']
 			num_eps = self._num_eps
 			loaded = False
-			try:
-				# If data is already a batched TensorDict-like (num_eps, ep_len, ...)
-				if hasattr(data, 'get') or isinstance(data, TensorDict):
-					# assume it's already in the right batched form
-					print(f'Buffer data is already a batched TensorDict with shape {data.shape}')
-					td_batch = data
-				elif isinstance(data, (list, tuple)) and len(data) > 0:
-					# Determine if elements are per-episode or per-step
-					n = len(data)
-					# Try to get episode length from saved cfg or infer
-					ep_len = None
-					if isinstance(checkpoint.get('cfg', {}), dict):
-						ep_len = checkpoint['cfg'].get('episode_length', None)
-					if ep_len is None and num_eps > 0 and n % num_eps == 0:
-						ep_len = n // num_eps
-					# If n == num_eps, assume each element is an episode
-					if n == num_eps:
-						# stack per-episode tensors into a batch
-						keys = list(data[0].keys()) if hasattr(data[0], 'keys') else []
-						batched = {}
-						for k in keys:
-							batched[k] = torch.stack([ep[k] for ep in data], dim=0)
-						td_batch = TensorDict(batched, batch_size=(num_eps, batched[keys[0]].shape[1]) if keys else (num_eps,))
-					elif ep_len is not None and num_eps > 0:
-						# data is sequence of steps; group into episodes
-						episodes = []
-						for i in range(num_eps):
-							chunk = data[i*ep_len:(i+1)*ep_len]
-							# chunk is a list of step-dicts/TensorDicts
-							keys = list(chunk[0].keys())
-							ep_dict = {k: torch.stack([step[k] for step in chunk], dim=0) for k in keys}
-							episodes.append(ep_dict)
-						# now stack episodes into a batched dict
-						batched = {}
-						for k in keys:
-							batched[k] = torch.stack([ep[k] for ep in episodes], dim=0)
-						td_batch = TensorDict(batched, batch_size=(num_eps, ep_len))
-					else:
-						raise ValueError('Unrecognized buffer_data layout; cannot reconstruct episodes')
-				else:
-					raise ValueError('Unsupported buffer_data type for reconstruction')
-
-				# Initialize buffer using the first episode shape if not done
-				if not hasattr(self, '_buffer'):
-					self._buffer = self._init(td_batch[0])
-
-				# Reset internal counter and load through public API to correctly set internal flags
-				self._num_eps = 0
-				self.load(td_batch)
-				loaded = True
-			except Exception as e:
-				print(f'Could not reconstruct batched TensorDict from checkpoint, falling back to direct restore: {e}')
-				# Fallback: try direct assignment as before (may require setting internal flags)
-				try:
-					self._buffer._storage._storage = data
-					if hasattr(self._buffer._storage, '_initialized'):
-						self._buffer._storage._initialized = True
-					if hasattr(self._buffer._storage, 'initialized'):
-						self._buffer._storage.initialized = True
-				except Exception as e2:
-					print(f'Fallback direct restore failed: {e2}')
-					return False
-
-			# Final consistency: ensure num_eps matches checkpoint
-			if loaded:
-				if self._num_eps != num_eps:
-					print(f'Warning: loaded {self._num_eps} episodes but checkpoint reports {num_eps}')
-			else:
-				# if fallback was used, ensure counter matches
-				self._num_eps = num_eps
-			
-			print(f'Successfully loaded buffer with {self._num_eps} episodes from step {checkpoint["step"]}')
-			return True
 			
 		except Exception as e:
 			print(f'Failed to load buffer checkpoint from {filepath}: {e}')

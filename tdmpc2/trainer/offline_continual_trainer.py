@@ -7,6 +7,8 @@ from glob import glob
 import numpy as np
 import torch
 from tqdm import tqdm
+from typing import Union
+from tensordict.tensordict import TensorDict
 
 from common.buffer import Buffer
 from trainer.base import Trainer
@@ -103,41 +105,25 @@ class OfflineContinualTrainer(Trainer):
 			pattern = str(base_logs / task_name / '**' / 'checkpoints' / 'stage_*' / 'buffer_*.pt')
 			buffer_fps = sorted(glob(pattern, recursive=True))
 
+		target_len = 101 if getattr(self.cfg, 'task', '') == 'mt80' else 501
 		if buffer_fps:
 			buffer_fps = sorted(buffer_fps, key=stage_key)
 			chosen = buffer_fps[-1]
 			print(f'Found buffer checkpoint for task "{task_name}": {chosen}')
+			td_seq = process_pt_file(chosen, target_len=target_len)
+			E, L = td_seq.shape[:2]
+
+            # 初始化 Buffer（容量按实际数据设置），并加载
 			_cfg = deepcopy(self.cfg)
+			_cfg.episode_length = L
+			_cfg.buffer_size = int(E * L)
+			_cfg.steps = _cfg.buffer_size
 			self.buffer = Buffer(_cfg)
-			ok = self.buffer.load_buffer_checkpoint(chosen)
-			if not ok:
-				raise RuntimeError(f'Failed to load buffer checkpoint {chosen}')
+			self.buffer.load(td_seq)
+			print(f'Loaded sequences: episodes={E}, length={L}')
 			return
 
 		print(f'No buffer checkpoint found for task "{task_name}" under logs/, falling back to data_dir')
-
-		# # fallback to legacy tensordict files
-		# fp = Path(os.path.join(self.cfg.data_dir, '*.pt'))
-		# fps = sorted(glob(str(fp)))
-		# assert len(fps) > 0, f'No data found at {fp} and no buffer checkpoint found under logs/{task_name}'
-		# print(f'Found {len(fps)} files in {fp} (fallback to data_dir)')
-		# if len(fps) < (20 if self.cfg.task == 'mt80' else 4):
-		# 	print(f'WARNING: expected 20 files for mt80 task set, 4 files for mt30 task set, found {len(fps)} files.')
-
-		# _cfg = deepcopy(self.cfg)
-		# _cfg.episode_length = 101 if self.cfg.task == 'mt80' else 501
-		# _cfg.buffer_size = 550_450_000 if self.cfg.task == 'mt80' else 345_690_000
-		# _cfg.steps = _cfg.buffer_size
-		# self.buffer = Buffer(_cfg)
-		# for fp in tqdm(fps, desc='Loading data'):
-		# 	td = torch.load(fp, weights_only=False)
-		# 	assert td.shape[1] == _cfg.episode_length, \
-		# 		f'Expected episode length {td.shape[1]} to match config episode length {_cfg.episode_length}, ' \
-		# 		f'please double-check your config.'
-		# 	self.buffer.load(td)
-		# expected_episodes = _cfg.buffer_size // _cfg.episode_length
-		# if self.buffer.num_eps != expected_episodes:
-		# 	print(f'WARNING: buffer has {self.buffer.num_eps} episodes, expected {expected_episodes} episodes for {self.cfg.task} task set.')
 
 	def _train(self, task):
 		"""Train a TD-MPC2 agent on a specific task."""
@@ -197,3 +183,113 @@ class OfflineContinualTrainer(Trainer):
 			# pretty-print multi-task evaluation and log to wandb
 			self.logger.pprint_continual(eval_metrics, self.cfg)
 			self.logger.log(eval_metrics, 'eval')
+
+def _is_seq_tensordict(x) -> bool:
+# 期望 obs/action 等是 [E, L, ...]
+	try:
+		return isinstance(x, TensorDict) and "obs" in x.keys() and x["obs"].ndim == 3
+	except Exception:
+		return False
+
+def _is_transitions_tensor_dict( x) -> bool:
+	# 期望 obs/action 等是 [N, ...] 且有 episode 字段
+	try:
+		return (
+			isinstance(x, TensorDict)
+			and all(k in x.keys() for k in ("obs", "action", "reward", "terminated", "episode"))
+			and x["obs"].ndim == 2
+		)
+	except Exception:
+		return False
+
+def _convert_transitions_to_sequences( td: TensorDict, target_len: int) -> TensorDict:
+	"""将 transition-major 的 TensorDict（含 episode 字段）按轨迹对齐为 [E, L, ...]"""
+	obs = td["obs"]         # (N, obs_dim)
+	act = td["action"]      # (N, act_dim)
+	rew = td["reward"]      # (N,)
+	ter = td["terminated"]  # (N,)
+	epi = td["episode"].to(torch.long)  # (N,)
+
+	order = torch.argsort(epi, stable=True)
+	epi_sorted = epi[order]
+	splits = torch.where(epi_sorted[1:] != epi_sorted[:-1])[0] + 1
+	groups = torch.tensor_split(order, splits.tolist())
+
+	kept = []
+	for g in groups:
+		# 筛选严格等于 target_len 的轨迹，且首行动作为 NaN（作为初始观测行）
+		if g.numel() != target_len:
+			continue
+		first_a = act[g[0]]
+		if not torch.isnan(first_a).any():
+			continue
+		kept.append(g)
+
+	if len(kept) == 0:
+		raise RuntimeError(
+			f"未找到满足长度={target_len} 且首行动作为 NaN 的轨迹，无法构造步数+1的序列。"
+			"请检查在线缓冲是否保留初始观测行，或调整 target_len。"
+		)
+
+	E = len(kept)
+	L = target_len
+	obs_dim = obs.shape[1]
+	act_dim = act.shape[1]
+
+	obs_out = torch.empty(E, L, obs_dim, dtype=obs.dtype)
+	act_out = torch.empty(E, L, act_dim, dtype=act.dtype)
+	rew_out = torch.empty(E, L, dtype=rew.dtype)
+	ter_out = torch.empty(E, L, dtype=ter.dtype)
+
+	for e, g in enumerate(kept):
+		obs_out[e] = obs[g]
+		act_out[e] = act[g]
+		rew_out[e] = rew[g]
+		ter_out[e] = ter[g]
+
+	seq_td = TensorDict(
+		{
+			"obs": obs_out,
+			"action": act_out,
+			"reward": rew_out,
+			"terminated": ter_out,
+		},
+		batch_size=(E, L),
+	)
+	return seq_td
+
+def process_pt_file(path: str, target_len: int) -> TensorDict:
+	"""
+	读取 .pt 文件并规范化为按轨迹对齐的 TensorDict，batch_size=(E, target_len)。
+	支持三种输入：
+	1) 直接就是序列化 TensorDict（[E, L, ...]）-> 直接返回
+	2) dict 包装，且 buffer_data 已是序列化 TensorDict -> 取出返回
+	3) dict 包装，buffer_data 为 transition-major TensorDict（含 episode）-> 转换后返回
+	"""
+	obj = torch.load(path, map_location="cpu", weights_only=False)
+
+	# 情况 1：已是序列化 TensorDict
+	if _is_seq_tensordict(obj):
+		td = obj
+	# 情况 2/3：dict 包装
+	elif isinstance(obj, dict) and "buffer_data" in obj:
+		inner = obj["buffer_data"]
+		if _is_seq_tensordict(inner):
+			td = inner
+		elif _is_transitions_tensor_dict(inner):
+			td = _convert_transitions_to_sequences(inner, target_len)
+		else:
+			raise TypeError(f"不支持的 buffer_data 结构：{type(inner)}")
+	else:
+		raise TypeError(f"不支持的 .pt 顶层类型：{type(obj)}（需要 TensorDict 或包含 buffer_data 的 dict）")
+
+	# 基本校验
+	if not isinstance(td, TensorDict):
+		raise TypeError("处理后数据不是 TensorDict")
+	if "obs" not in td.keys() or td["obs"].ndim != 3:
+		raise ValueError("处理后数据缺少 obs 或维度不是 [E, L, obs_dim]")
+	if td.shape[1] != target_len:
+		raise AssertionError(
+			f"序列时间维为 {td.shape[1]}，与期望的 target_len={target_len} 不一致"
+		)
+	return td
