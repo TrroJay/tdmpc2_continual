@@ -138,6 +138,20 @@ class Logger:
 			dir=self._log_dir,
 			config=dataclasses.asdict(cfg),
 		)
+
+		# if cfg.multitask and cfg.task in {'cw5', 'cw10', 'cw20'}:
+		# 	for task_name in cfg.tasks:
+		# 		# 定义训练指标的 x 轴
+		# 		# 所有以 "pretrain/task_name/" 开头的指标，都使用 "pretrain/task_name/iteration" 作为 x 轴
+		# 		wandb.define_metric(f"pretrain/{task_name}/*", step_metric=f"pretrain/{task_name}/iteration")
+				
+		# 		# 定义评估指标的 x 轴
+		# 		# 所有以 "pretrain/eval_on_task_name/" 开头的指标，也使用训练时的 "iteration" 作为 x 轴
+		# 		wandb.define_metric(f"pretrain/eval_on_{task_name}/*", step_metric=f"pretrain/{task_name}/iteration")
+
+        #     # 定义任务结束后的最终评估指标的 x 轴
+        #     # 它们使用全局的 "eval/step" 作为 x 轴
+		# wandb.define_metric("eval/*", step_metric="eval/step")
 		print(colored("Logs will be synced with wandb.", "blue", attrs=["bold"]))
 		self._wandb = wandb
 		self._video = (
@@ -321,9 +335,20 @@ class Logger:
 				_d[category + "/" + k] = v
 			self._wandb.log(_d, step=d[xkey])
 		if category == "eval" and self._save_csv:
-			keys = ["step", "episode_reward"]
-			self._eval.append(np.array([d[keys[0]], d[keys[1]]]))
-			pd.DataFrame(np.array(self._eval)).to_csv(
-				self._log_dir / "eval.csv", header=keys, index=False
-			)
+			reward_key = None
+			if "episode_reward+avg_metaworld" in d:
+				reward_key = "episode_reward+avg_metaworld"
+			elif "episode_reward" in d:
+				reward_key = "episode_reward"
+			
+			# 只有在找到了 step 和 reward_key 的情况下才保存
+			if "step" in d and reward_key is not None:
+				keys = ["step", reward_key]
+				try:
+					self._eval.append(np.array([d[keys[0]], d[keys[1]]]))
+					pd.DataFrame(np.array(self._eval)).to_csv(
+						self._log_dir / "eval.csv", header=["step", "avg_episode_reward"], index=False
+					)
+				except KeyError as e:
+					print(colored(f"Warning: Failed to save to eval.csv. Missing key: {e}", "red"))
 		self._print(d, category)

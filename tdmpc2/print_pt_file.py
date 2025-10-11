@@ -68,15 +68,15 @@ def inspect(obj, prefix="", depth=0, max_depth=5, limit=50, print_values=False, 
 
 def main():
     ap = argparse.ArgumentParser()
-    # ap.add_argument("path", default='logs/mw-hammer/1/test1/checkpoints/stage_1000000/buffer_1000000.pt', help=".pt 文件路径")
-    ap.add_argument("--path", default='test.pt', help=".pt 文件路径")
+    ap.add_argument("--path", default='logs/mw-stick-pull/1/test1/checkpoints/stage_2000000/buffer_2000000.pt', help=".pt 文件路径")
+    # ap.add_argument("--path", default='logs/chunk_0.pt', help=".pt 文件路径")
     ap.add_argument("--max-depth", type=int, default=10, help="递归最大深度")
     ap.add_argument("--limit", type=int, default=100, help="每层最多打印条目数")
     ap.add_argument("--print-values", action="store_true", help="小张量打印具体数值")
     ap.add_argument("--value-numel-thresh", type=int, default=32, help="打印数值的元素数阈值")
     args = ap.parse_args()
 
-    with open("test_pt_info.log", "w") as f, redirect_stdout(f), redirect_stderr(f):
+    with open("stick_pull_pt_info.log", "w") as f, redirect_stdout(f), redirect_stderr(f):
         obj = torch.load(args.path, map_location="cpu", weights_only=False)
         print("root:", summarize(obj))
         inspect(obj, max_depth=args.max_depth, limit=args.limit,

@@ -57,11 +57,15 @@ TASK_SET = {
 		'mw-stick-pull', 'mw-sweep-into', 'mw-sweep', 'mw-window-open', 'mw-window-close',
 		'mw-bin-picking', 'mw-box-close', 'mw-door-lock', 'mw-door-unlock', 'mw-hand-insert',
 	],
-    'cw5':[
-        'mw-hammer','mw-push-wall','mw-faucet-close','mw-push-back','mw-stick-pull'
-	],
+    # 'cw5':[
+    #     'mw-hammer','mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull'
+	# ],
     'cw10':[
-        'mw-hammer','mw-push-wall','mw-faucet-close','mw-push-back','mw-stick-pull',
-        'mw-handle-press-side','mw-push','mw-shelf-place','mw-window-close','mw-peg-unplug-side'
+        'mw-hammer','mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull',
+        'mw-handle-press-side','mw-push-back','mw-shelf-place','mw-window-close','mw-peg-unplug-side'
+	],
+    'cw5':[
+        'mw-faucet-close','mw-push','mw-stick-pull',
+        'mw-shelf-place','mw-peg-unplug-side'
 	],
 }

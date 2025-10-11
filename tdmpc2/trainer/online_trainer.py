@@ -15,6 +15,54 @@ class OnlineTrainer(Trainer):
 		self._ep_idx = 0
 		self._start_time = time()
 
+		# Optional: external SAC policy for collection
+		# cfg.use_sac_for_collection: bool (default False)
+		# cfg.sac_jit_path: optional path to a torch.jit scripted policy
+		self._sac_policy = None
+		if getattr(self.cfg, 'use_sac_for_collection', False):
+			jit_path = getattr(self.cfg, 'sac_jit_path', None)
+			if jit_path is not None:
+				try:
+					# load a scripted policy which is expected to accept an observation dict or tensor
+					self._sac_policy = torch.jit.load(jit_path, map_location='cpu')
+				except Exception:
+					# fallback to None; user may inject a callable later
+					self._sac_policy = None
+
+			# Optionally support stable-baselines3 SAC models directly (no pt script required)
+			sb3_path = getattr(self.cfg, 'sac_model_path', None)
+			sb3_backend = getattr(self.cfg, 'sac_backend', None)
+			if self._sac_policy is None and sb3_backend == 'sb3' and sb3_path is not None:
+				try:
+					# lazy import to avoid hard dependency unless used
+					import stable_baselines3 as sb3
+					model = sb3.SAC.load(sb3_path, device='cpu')
+
+					# wrapper to adapt SB3 model.predict to our expected callable signature
+					def _sb3_wrapper(obs_input):
+						# obs_input may be a dict or a tensor with batch dim
+						if isinstance(obs_input, dict):
+							# try to provide the main observation array if common key exists
+							if 'obs' in obs_input:
+								np_obs = obs_input['obs'].squeeze(0).cpu().numpy()
+							else:
+								# fallback: convert all tensors to numpy and pass dict
+								np_obs = {k: v.squeeze(0).cpu().numpy() for k, v in obs_input.items()}
+						else:
+							np_obs = obs_input.squeeze(0).cpu().numpy()
+						# SB3 predict returns (action, state)
+						action_np, _ = model.predict(np_obs, deterministic=True)
+						# ensure action numpy is 1D for single env; convert to tensor with batch dim
+						act_tensor = torch.from_numpy(action_np).to(dtype=self.env.rand_act().dtype)
+						if act_tensor.dim() == 1:
+							act_tensor = act_tensor.unsqueeze(0)
+						return act_tensor
+					# assign wrapper as callable policy
+					self._sac_policy = _sb3_wrapper
+				except Exception:
+					# ignore errors: keep _sac_policy as None so user can inject manually
+					self._sac_policy = None
+
 	def common_metrics(self):
 		"""Return a dictionary of current metrics."""
 		elapsed_time = time() - self._start_time
@@ -71,6 +119,60 @@ class OnlineTrainer(Trainer):
 		batch_size=(1,))
 		return td
 
+	def _sac_act(self, obs):
+		"""Call the external SAC policy (scripted module or callable) and return an action tensor.
+
+		This helper keeps the shape/dtype consistent with env.rand_act(). It accepts either an
+		observation Tensor or a dict and returns a tensor action on CPU.
+		"""
+		# Prepare obs for policy
+		obs_input = obs
+		if isinstance(obs, TensorDict) or isinstance(obs, dict):
+			# convert TensorDict to plain dict of tensors for scripted module if needed
+			if isinstance(obs, TensorDict):
+				obs_input = {k: v.unsqueeze(0).cpu() for k, v in obs.items()}
+			else:
+				# assume dict of tensors
+				obs_input = {k: v.unsqueeze(0).cpu() if isinstance(v, torch.Tensor) else v for k, v in obs.items()}
+		else:
+			# single tensor observation -> add batch dim
+			obs_input = obs.unsqueeze(0).cpu()
+
+		# If a scripted policy is loaded, call it. Otherwise, if user provided an external callable
+		# on the trainer object (self._sac_policy), call that. The callable should return an action
+		# with batch dimension.
+		policy = self._sac_policy
+		if policy is None:
+			raise RuntimeError('SAC policy not available for collection')
+
+		with torch.no_grad():
+			act_out = policy(obs_input)
+
+		# If policy returns a tuple (action, extras), try to pick first element
+		if isinstance(act_out, (tuple, list)):
+			action = act_out[0]
+		else:
+			action = act_out
+
+		# Remove batch dim and ensure CPU tensor
+		action = action.squeeze(0).cpu()
+		# Ensure same dtype/shape as env.rand_act()
+		ref = self.env.rand_act()
+		if not isinstance(action, torch.Tensor):
+			# try converting
+			action = torch.tensor(action, dtype=ref.dtype)
+		if action.shape != ref.shape:
+			# attempt to reshape or repeat/truncate
+			try:
+				action = action.view_as(ref)
+			except Exception:
+				# fallback: create zeros and copy as much as possible
+				out = torch.zeros_like(ref)
+				num = min(out.numel(), action.numel())
+				out.view(-1)[:num] = action.view(-1)[:num]
+				action = out
+		return action
+
 	def train(self):
 		"""Train a TD-MPC2 agent."""
 		train_metrics, done, eval_next = {}, True, False
@@ -105,7 +207,11 @@ class OnlineTrainer(Trainer):
 
 			# Collect experience
 			if self._step > self.cfg.seed_steps:
-				action = self.agent.act(obs, t0=len(self._tds)==1)
+				# If configured, prefer external SAC policy for collection
+				if getattr(self.cfg, 'use_sac_for_collection', False) and self._sac_policy is not None:
+					action = self._sac_act(obs)
+				else:
+					action = self.agent.act(obs, t0=len(self._tds)==1)
 			else:
 				action = self.env.rand_act()
 			obs, reward, done, info = self.env.step(action)

@@ -66,7 +66,7 @@ class OfflineContinualTrainer(Trainer):
 			})
 		return results
 
-	def _load_dataset(self, task, track_size=None):
+	def _load_dataset(self, task, task_index, track_size=None):
 		"""Load dataset for a specific continual task.
 
 		Priority: load saved buffer checkpoint from logs/<task>/.../checkpoints/stage_*/buffer_*.pt
@@ -105,12 +105,12 @@ class OfflineContinualTrainer(Trainer):
 			pattern = str(base_logs / task_name / '**' / 'checkpoints' / 'stage_*' / 'buffer_*.pt')
 			buffer_fps = sorted(glob(pattern, recursive=True))
 
-		target_len = 101 if getattr(self.cfg, 'task', '') == 'mt80' else 501
+		target_len = 101 
 		if buffer_fps:
 			buffer_fps = sorted(buffer_fps, key=stage_key)
 			chosen = buffer_fps[-1]
 			print(f'Found buffer checkpoint for task "{task_name}": {chosen}')
-			td_seq = process_pt_file(chosen, target_len=target_len)
+			td_seq = process_pt_file(chosen, task_index=task_index, target_len=target_len)
 			E, L = td_seq.shape[:2]
 
             # 初始化 Buffer（容量按实际数据设置），并加载
@@ -125,31 +125,106 @@ class OfflineContinualTrainer(Trainer):
 
 		print(f'No buffer checkpoint found for task "{task_name}" under logs/, falling back to data_dir')
 
-	def _train(self, task):
-		"""Train a TD-MPC2 agent on a specific task."""
-		# Train for cfg.steps iterations, logging to logger with category 'train'
-		metrics = {}
+	# def _train(self, task):
+	# 	"""Train a TD-MPC2 agent on a specific task."""
+	# 	# Train for cfg.steps iterations, logging to logger with category 'train'
+	# 	metrics = {}
+	# 	for i in range(self.cfg.steps):
+
+	# 		# Update agent
+	# 		train_metrics = self.agent.update(self.buffer)
+
+	# 		# Evaluate agent periodically
+	# 		if i==0:
+	# 			continue
+	# 		if i % self.cfg.eval_freq == 0 or i % 1_000 == 0:
+	# 			metrics = {
+	# 				'step': i,
+	# 				'iteration': i,
+	# 				'elapsed_time': time() - self._start_time,
+	# 			}
+	# 			metrics.update(train_metrics)
+	# 			# periodic eval across tasks (can be heavy) and pretty-print
+	# 			if i % self.cfg.eval_freq == 0:
+	# 				metrics.update(self.eval())
+	# 				self.logger.pprint_continual(metrics, self.cfg, self.current_task, self.task_num)
+	# 				if i > 0:
+	# 					self.logger.save_agent(self.agent, identifier=f'task{self.current_task}_{i}')
+	# 			# log training metrics (wandb expects 'step' key for 'pretrain')
+	# 			self.logger.log(metrics, 'pretrain')
+
+	# 	# return number of steps run for this task
+	# 	return self.cfg.steps
+
+	# def train(self):
+	# 	"""Train a TD-MPC2 agent."""
+	# 	assert self.cfg.multitask and self.cfg.task in {'cw5', 'cw10', 'cw20'}
+	# 	self.task_num = len(self.cfg.tasks)
+	# 	self.current_task = 0
+	# 	cumulative_steps = 0
+
+	# 	print(f"Training agent for {self.task_num} task, {self.cfg.steps} iterations per task...")
+	# 	for task in self.cfg.tasks:
+
+	# 		print(f"Starting task {self.current_task} ({task}), training for {self.cfg.steps} iterations...")
+
+	# 		# load dataset for this task (may set self.buffer)
+	# 		self._load_dataset(task=task, task_index=self.current_task, track_size=self.cfg.buffer_size)
+	# 		# increment current task index (1-based count for display)
+	# 		self.current_task += 1
+	# 		# train on the current task and get steps run
+	# 		steps_run = self._train(task)
+	# 		cumulative_steps += steps_run
+	# 		# after finishing current task, evaluate on all seen tasks and log to wandb
+	# 		eval_metrics = {}
+	# 		print(f"Evaluating on all {self.current_task} seen tasks...")
+	# 		for task_idx in range(self.current_task):
+	# 			m = self.eval(task_idx)
+	# 			# merge results; m contains keys like 'episode_reward+<task>'
+	# 			eval_metrics.update(m)
+	# 		# include a step field for wandb logging
+	# 		eval_metrics['step'] = cumulative_steps
+	# 		# pretty-print multi-task evaluation and log to wandb
+	# 		self.logger.pprint_continual(eval_metrics, self.cfg)
+
+	def _train(self, task, start_step=0):
+		"""Train a TD-MPC2 agent on a specific task with a global step counter."""
+
 		for i in range(self.cfg.steps):
+			# 计算全局步数
+			global_step = start_step + i
 
 			# Update agent
 			train_metrics = self.agent.update(self.buffer)
 
 			# Evaluate agent periodically
-			if i % self.cfg.eval_freq == 0 or i % 10_000 == 0:
-				metrics = {
-					'step': i,
-					'iteration': i,
+			if i==0:
+				continue
+			
+			if i % self.cfg.eval_freq == 0 or i % 1_000 == 0:
+				
+				# 构造一个标准的 metrics 字典
+				log_metrics = {
+					'step': global_step, # 使用全局步数作为 x 轴
+					'iteration': i, # 任务内部的步数
 					'elapsed_time': time() - self._start_time,
 				}
-				metrics.update(train_metrics)
-				# periodic eval across tasks (can be heavy) and pretty-print
+				log_metrics.update(train_metrics) # 合并训练损失
+
+				# 周期性评估时，评估所有已见任务
 				if i % self.cfg.eval_freq == 0:
-					metrics.update(self.eval())
-					self.logger.pprint_continual(metrics, self.cfg, self.current_task, self.task_num)
+					eval_m = {}
+					for task_idx in range(self.current_task):
+						eval_m.update(self.eval(task_idx))
+					log_metrics.update(eval_m) # 合并评估结果
+
+					self.logger.pprint_continual(log_metrics, self.cfg)
+
 					if i > 0:
 						self.logger.save_agent(self.agent, identifier=f'task{self.current_task}_{i}')
-				# log training metrics (wandb expects 'step' key for 'train')
-				self.logger.log(metrics, 'train')
+
+				# 使用 'train' category 来 log，这样 logger 会使用 'step' 作为 x 轴
+				self.logger.log(log_metrics, 'train')
 
 		# return number of steps run for this task
 		return self.cfg.steps
@@ -165,27 +240,35 @@ class OfflineContinualTrainer(Trainer):
 		for task in self.cfg.tasks:
 
 			print(f"Starting task {self.current_task} ({task}), training for {self.cfg.steps} iterations...")
-			# increment current task index (1-based count for display)
+
+			self._load_dataset(task=task, task_index=self.current_task, track_size=self.cfg.buffer_size)
+			
 			self.current_task += 1
-			# load dataset for this task (may set self.buffer)
-			self._load_dataset(task=task, track_size=self.cfg.buffer_size)
-			# train on the current task and get steps run
-			steps_run = self._train(task)
+			
+			# 将当前的 cumulative_steps 作为起始步数传递给 _train
+			steps_run = self._train(task, start_step=cumulative_steps)
 			cumulative_steps += steps_run
-			# after finishing current task, evaluate on all seen tasks and log to wandb
-			eval_metrics = {}
+			
+			# 任务结束后的最终评估
+			final_eval_metrics = {}
+			print(f"Evaluating on all {self.current_task} seen tasks...")
 			for task_idx in range(self.current_task):
 				m = self.eval(task_idx)
-				# merge results; m contains keys like 'episode_reward+<task>'
-				eval_metrics.update(m)
-			# include a step field for wandb logging
-			eval_metrics['step'] = cumulative_steps
-			# pretty-print multi-task evaluation and log to wandb
-			self.logger.pprint_continual(eval_metrics, self.cfg)
-			self.logger.log(eval_metrics, 'eval')
+				final_eval_metrics.update(m)
+			
+			# 为最终评估结果添加全局步数
+			final_eval_metrics['step'] = cumulative_steps
+			final_eval_metrics['elapsed_time'] = time() - self._start_time
 
+			self.logger.pprint_continual(final_eval_metrics, self.cfg)
+			
+			# 使用 'eval' category 来 log 最终评估结果
+			# 注意：这里不再需要构造 wandb_final_eval，直接使用 final_eval_metrics 即可
+			self.logger.log(final_eval_metrics, 'eval')
+		
+# ... (rest of the file) ...
 def _is_seq_tensordict(x) -> bool:
-# 期望 obs/action 等是 [E, L, ...]
+	# 期望 obs/action 等是 [E, L, ...]
 	try:
 		return isinstance(x, TensorDict) and "obs" in x.keys() and x["obs"].ndim == 3
 	except Exception:
@@ -202,7 +285,7 @@ def _is_transitions_tensor_dict( x) -> bool:
 	except Exception:
 		return False
 
-def _convert_transitions_to_sequences( td: TensorDict, target_len: int) -> TensorDict:
+def _convert_transitions_to_sequences( td: TensorDict, target_len: int, task_index: int) -> TensorDict:
 	"""将 transition-major 的 TensorDict（含 episode 字段）按轨迹对齐为 [E, L, ...]"""
 	obs = td["obs"]         # (N, obs_dim)
 	act = td["action"]      # (N, act_dim)
@@ -235,11 +318,13 @@ def _convert_transitions_to_sequences( td: TensorDict, target_len: int) -> Tenso
 	L = target_len
 	obs_dim = obs.shape[1]
 	act_dim = act.shape[1]
+	dev = obs.device
 
 	obs_out = torch.empty(E, L, obs_dim, dtype=obs.dtype)
 	act_out = torch.empty(E, L, act_dim, dtype=act.dtype)
 	rew_out = torch.empty(E, L, dtype=rew.dtype)
 	ter_out = torch.empty(E, L, dtype=ter.dtype)
+	task_out = torch.full((E, L), int(task_index), dtype=torch.long, device=dev)
 
 	for e, g in enumerate(kept):
 		obs_out[e] = obs[g]
@@ -253,43 +338,51 @@ def _convert_transitions_to_sequences( td: TensorDict, target_len: int) -> Tenso
 			"action": act_out,
 			"reward": rew_out,
 			"terminated": ter_out,
+			"task": task_out,
 		},
 		batch_size=(E, L),
 	)
 	return seq_td
 
-def process_pt_file(path: str, target_len: int) -> TensorDict:
-	"""
-	读取 .pt 文件并规范化为按轨迹对齐的 TensorDict，batch_size=(E, target_len)。
-	支持三种输入：
-	1) 直接就是序列化 TensorDict（[E, L, ...]）-> 直接返回
-	2) dict 包装，且 buffer_data 已是序列化 TensorDict -> 取出返回
-	3) dict 包装，buffer_data 为 transition-major TensorDict（含 episode）-> 转换后返回
-	"""
-	obj = torch.load(path, map_location="cpu", weights_only=False)
+def process_pt_file(path: str, task_index:int, target_len: int) -> TensorDict:
+    """
+    读取 .pt 文件并规范化为按轨迹对齐的 TensorDict，batch_size=(E, target_len)。
+    支持三种输入：
+    1) 直接就是序列化 TensorDict（[E, L, ...]）-> 直接返回并补充 task 字段
+    2) dict 包装，且 buffer_data 已是序列化 TensorDict -> 取出返回并补充 task 字段
+    3) dict 包装，buffer_data 为 transition-major TensorDict（含 episode）-> 转换后返回并补充 task 字段
+    """
+    obj = torch.load(path, map_location="cpu", weights_only=False)
 
-	# 情况 1：已是序列化 TensorDict
-	if _is_seq_tensordict(obj):
-		td = obj
-	# 情况 2/3：dict 包装
-	elif isinstance(obj, dict) and "buffer_data" in obj:
-		inner = obj["buffer_data"]
-		if _is_seq_tensordict(inner):
-			td = inner
-		elif _is_transitions_tensor_dict(inner):
-			td = _convert_transitions_to_sequences(inner, target_len)
-		else:
-			raise TypeError(f"不支持的 buffer_data 结构：{type(inner)}")
-	else:
-		raise TypeError(f"不支持的 .pt 顶层类型：{type(obj)}（需要 TensorDict 或包含 buffer_data 的 dict）")
+    # 情况 1：已是序列化 TensorDict
+    if _is_seq_tensordict(obj):
+        td = obj
+    # 情况 2/3：dict 包装
+    elif isinstance(obj, dict) and "buffer_data" in obj:
+        inner = obj["buffer_data"]
+        if _is_seq_tensordict(inner):
+            td = inner
+        elif _is_transitions_tensor_dict(inner):
+            td = _convert_transitions_to_sequences(inner, target_len, task_index)
+        else:
+            raise TypeError(f"不支持的 buffer_data 结构：{type(inner)}")
+    else:
+        raise TypeError(f"不支持的 .pt 顶层类型：{type(obj)}（需要 TensorDict 或包含 buffer_data 的 dict）")
 
-	# 基本校验
-	if not isinstance(td, TensorDict):
-		raise TypeError("处理后数据不是 TensorDict")
-	if "obs" not in td.keys() or td["obs"].ndim != 3:
-		raise ValueError("处理后数据缺少 obs 或维度不是 [E, L, obs_dim]")
-	if td.shape[1] != target_len:
-		raise AssertionError(
-			f"序列时间维为 {td.shape[1]}，与期望的 target_len={target_len} 不一致"
-		)
-	return td
+    # 基本校验
+    if not isinstance(td, TensorDict):
+        raise TypeError("处理后数据不是 TensorDict")
+    if "obs" not in td.keys() or td["obs"].ndim != 3:
+        raise ValueError("处理后数据缺少 obs 或维度不是 [E, L, obs_dim]")
+    if td.shape[1] != target_len:
+        raise AssertionError(
+            f"序列时间维为 {td.shape[1]}，与期望的 target_len={target_len} 不一致"
+        )
+
+    # 为已是序列的情况补充 task 字段（如果尚未存在或需要覆盖）
+    if "task" not in td.keys() or td["task"].shape != td.shape[:2]:
+        E, L = td.shape[:2]
+        dev = td["obs"].device
+        td.set("task", torch.full((E, L), int(task_index), dtype=torch.long, device=dev))
+
+    return td
