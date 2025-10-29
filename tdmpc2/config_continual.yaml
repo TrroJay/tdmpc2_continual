@@ -9,11 +9,11 @@ episodic: false
 # evaluation
 checkpoint: ???
 eval_episodes: 10
-eval_freq: 10000 #50000 
+eval_freq: 50_000 #50000 
 
 # training
-steps: 500_000 #2_000_000 
-batch_size: 512
+steps: 500_000 #500_000 #2_000_000 
+batch_size: 256
 reward_coef: 0.1
 value_coef: 0.1
 termination_coef: 1
@@ -26,7 +26,7 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 2_000_000 #2_000_000
+buffer_size: 4_000_000 #2_000_000
 exp_name: continual1
 data_dir: ???
 
@@ -72,7 +72,7 @@ save_csv: true
 
 # misc
 compile: false
-save_video: true
+save_video: false
 save_agent: true
 seed: 1
 
@@ -92,8 +92,9 @@ bin_size: ???
 
 # personalized
 save_buffer: false
-save_checkpoint_steps: 100000
+save_checkpoint_steps: 200_000
 resume: false
 
 # continual learning
 continual_world: true
+refresh_buffer: false

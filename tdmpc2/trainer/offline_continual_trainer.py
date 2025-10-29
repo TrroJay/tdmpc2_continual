@@ -27,6 +27,9 @@ from tqdm import tqdm
 from common.buffer import Buffer
 from trainer.base import Trainer
 
+import torch.profiler
+from torch.profiler import profile, ProfilerActivity, record_function
+
 class OfflineContinualTrainer(Trainer):
 	"""
 		Trainer class for continual offline TD-MPC2 training. Here we assume tasks are learned sequentially.
@@ -114,12 +117,27 @@ class OfflineContinualTrainer(Trainer):
 			E, L = td_seq.shape[:2]
 
             # 初始化 Buffer（容量按实际数据设置），并加载
-			_cfg = deepcopy(self.cfg)
-			_cfg.episode_length = L
-			_cfg.buffer_size = int(E * L)
-			_cfg.steps = _cfg.buffer_size
-			self.buffer = Buffer(_cfg)
-			self.buffer.load(td_seq)
+			if self.cfg.refresh_buffer:
+				print('Refreshing buffer as per config...')
+				_cfg = deepcopy(self.cfg)
+				_cfg.episode_length = L
+				_cfg.buffer_size = int(10 * E * L)
+				_cfg.steps = _cfg.buffer_size
+				self.buffer = Buffer(_cfg)
+				self.buffer.load(td_seq)
+			else:
+				if task_index==0 :
+					_cfg = deepcopy(self.cfg)
+					_cfg.episode_length = L
+					_cfg.buffer_size = max(_cfg.buffer_size * 10, int(10 * E * L))
+					print('Initializing buffer with capacity:', _cfg.buffer_size)
+					_cfg.steps = max(_cfg.steps, _cfg.buffer_size)
+					self.buffer = Buffer(_cfg)
+				else:
+					if getattr(self.buffer.cfg, 'episode_length', None) != L:
+						self.buffer.cfg.episode_length = L
+				self.buffer.load(td_seq)
+
 			print(f'Loaded sequences: episodes={E}, length={L}')
 			return
 
@@ -187,9 +205,21 @@ class OfflineContinualTrainer(Trainer):
 	# 		# pretty-print multi-task evaluation and log to wandb
 	# 		self.logger.pprint_continual(eval_metrics, self.cfg)
 
+	
+
 	def _train(self, task, start_step=0):
 		"""Train a TD-MPC2 agent on a specific task with a global step counter."""
 
+		on_trace_ready_handler = lambda prof: print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=15))
+		
+		# with torch.profiler.profile(
+		# 	activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+		# 	# schedule=torch.profiler.schedule(wait=1, warmup=1, active=3),
+		# 	on_trace_ready=on_trace_ready_handler, #torch.profiler.tensorboard_trace_handler('/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/profiler_logs'),
+		# 	record_shapes=True,
+		# 	with_stack=True
+		# ) as prof:
+		
 		for i in range(self.cfg.steps):
 			# 计算全局步数
 			global_step = start_step + i
@@ -201,8 +231,8 @@ class OfflineContinualTrainer(Trainer):
 			if i==0:
 				continue
 			
-			if i % self.cfg.eval_freq == 0 or i % 1_000 == 0:
-				
+			if i % self.cfg.eval_freq == 0 or i % 50000 == 0:
+
 				# 构造一个标准的 metrics 字典
 				log_metrics = {
 					'step': global_step, # 使用全局步数作为 x 轴
@@ -220,7 +250,7 @@ class OfflineContinualTrainer(Trainer):
 
 					self.logger.pprint_continual(log_metrics, self.cfg)
 
-					if i > 0:
+					if i > 0 and (i % self.cfg.save_checkpoint_steps == 0 or i == 500_000):
 						self.logger.save_agent(self.agent, identifier=f'task{self.current_task}_{i}')
 
 				# 使用 'train' category 来 log，这样 logger 会使用 'step' 作为 x 轴

@@ -7,6 +7,9 @@ from common.world_model import WorldModel
 from common.layers import api_model_conversion
 from tensordict import TensorDict
 
+from torch import autocast
+
+
 
 class TDMPC2(torch.nn.Module):
 	"""
@@ -28,7 +31,7 @@ class TDMPC2(torch.nn.Module):
 			{'params': self.model._Qs.parameters()},
 			{'params': self.model._task_emb.parameters() if self.cfg.multitask else []
 			 }
-		], lr=self.cfg.lr, capturable=True)
+		], lr=self.cfg.lr, capturable=True,fused=True)
 		self.pi_optim = torch.optim.Adam(self.model._pi.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True)
 		self.model.eval()
 		self.scale = RunningScale(cfg)
@@ -39,9 +42,11 @@ class TDMPC2(torch.nn.Module):
 		print('Episode length:', cfg.episode_length)
 		print('Discount factor:', self.discount)
 		self._prev_mean = torch.nn.Buffer(torch.zeros(self.cfg.horizon, self.cfg.action_dim, device=self.device))
-		if cfg.compile:
-			print('Compiling update function with torch.compile...')
-			self._update = torch.compile(self._update, mode="reduce-overhead")
+		# if cfg.compile:
+		# 	print('Compiling update function with torch.compile...')
+		# 	self._update = torch.compile(self._update, mode="reduce-overhead")
+
+		self.scaler=torch.amp.GradScaler()
 
 	@property
 	def plan(self):
@@ -49,7 +54,8 @@ class TDMPC2(torch.nn.Module):
 		if _plan_val is not None:
 			return _plan_val
 		if self.cfg.compile:
-			plan = torch.compile(self._plan, mode="reduce-overhead")
+			# plan = torch.compile(self._plan, mode="reduce-overhead")
+			plan = self._plan
 		else:
 			plan = self._plan
 		self._plan_val = plan
@@ -267,47 +273,56 @@ class TDMPC2(torch.nn.Module):
 		self.model.train()
 
 		# Latent rollout
-		zs = torch.empty(self.cfg.horizon+1, self.cfg.batch_size, self.cfg.latent_dim, device=self.device)
-		z = self.model.encode(obs[0], task)
-		zs[0] = z
-		consistency_loss = 0
-		for t, (_action, _next_z) in enumerate(zip(action.unbind(0), next_z.unbind(0))):
-			z = self.model.next(z, _action, task)
-			consistency_loss = consistency_loss + F.mse_loss(z, _next_z) * self.cfg.rho**t
-			zs[t+1] = z
 
-		# Predictions
-		_zs = zs[:-1]
-		qs = self.model.Q(_zs, action, task, return_type='all')
-		reward_preds = self.model.reward(_zs, action, task)
-		if self.cfg.episodic:
-			termination_pred = self.model.termination(zs[1:], task, unnormalized=True)
+		with autocast(device_type=self.device.type):
+			zs = torch.empty(self.cfg.horizon+1, self.cfg.batch_size, self.cfg.latent_dim, device=self.device)
+			z = self.model.encode(obs[0], task)
+			zs[0] = z
+			consistency_loss = 0
+			for t, (_action, _next_z) in enumerate(zip(action.unbind(0), next_z.unbind(0))):
+				z = self.model.next(z, _action, task)
+				consistency_loss = consistency_loss + F.mse_loss(z, _next_z) * self.cfg.rho**t
+				zs[t+1] = z
 
-		# Compute losses
-		reward_loss, value_loss = 0, 0
-		for t, (rew_pred_unbind, rew_unbind, td_targets_unbind, qs_unbind) in enumerate(zip(reward_preds.unbind(0), reward.unbind(0), td_targets.unbind(0), qs.unbind(1))):
-			reward_loss = reward_loss + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean() * self.cfg.rho**t
-			for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
-				value_loss = value_loss + math.soft_ce(qs_unbind_unbind, td_targets_unbind, self.cfg).mean() * self.cfg.rho**t
+			# Predictions
+			_zs = zs[:-1]
+			qs = self.model.Q(_zs, action, task, return_type='all')
+			reward_preds = self.model.reward(_zs, action, task)
+			if self.cfg.episodic:
+				termination_pred = self.model.termination(zs[1:], task, unnormalized=True)
 
-		consistency_loss = consistency_loss / self.cfg.horizon
-		reward_loss = reward_loss / self.cfg.horizon
-		if self.cfg.episodic:
-			termination_loss = F.binary_cross_entropy_with_logits(termination_pred, terminated)
-		else:
-			termination_loss = 0.
-		value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
-		total_loss = (
-			self.cfg.consistency_coef * consistency_loss +
-			self.cfg.reward_coef * reward_loss +
-			self.cfg.termination_coef * termination_loss +
-			self.cfg.value_coef * value_loss
-		)
+			# Compute losses
+			reward_loss, value_loss = 0, 0
+			for t, (rew_pred_unbind, rew_unbind, td_targets_unbind, qs_unbind) in enumerate(zip(reward_preds.unbind(0), reward.unbind(0), td_targets.unbind(0), qs.unbind(1))):
+				reward_loss = reward_loss + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean() * self.cfg.rho**t
+				for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
+					value_loss = value_loss + math.soft_ce(qs_unbind_unbind, td_targets_unbind, self.cfg).mean() * self.cfg.rho**t
+
+			consistency_loss = consistency_loss / self.cfg.horizon
+			reward_loss = reward_loss / self.cfg.horizon
+			if self.cfg.episodic:
+				termination_loss = F.binary_cross_entropy_with_logits(termination_pred, terminated)
+			else:
+				termination_loss = 0.
+			value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
+			total_loss = (
+				self.cfg.consistency_coef * consistency_loss +
+				self.cfg.reward_coef * reward_loss +
+				self.cfg.termination_coef * termination_loss +
+				self.cfg.value_coef * value_loss
+			)
 
 		# Update model
-		total_loss.backward()
+		# total_loss.backward()
+		self.scaler.scale(total_loss).backward()
+		self.scaler.unscale_(self.optim)
+
 		grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.cfg.grad_clip_norm)
-		self.optim.step()
+		
+		# self.optim.step()
+		self.scaler.step(self.optim)
+		self.scaler.update()
+
 		self.optim.zero_grad(set_to_none=True)
 
 		# Update policy
@@ -329,6 +344,7 @@ class TDMPC2(torch.nn.Module):
 		if self.cfg.episodic:
 			info.update(math.termination_statistics(torch.sigmoid(termination_pred[-1]), terminated[-1]))
 		info.update(pi_info)
+
 		return info.detach().mean()
 
 	def update(self, buffer):

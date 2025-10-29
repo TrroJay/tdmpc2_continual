@@ -5,6 +5,11 @@ from torchrl.data.replay_buffers.samplers import SliceSampler
 import argparse
 import numpy as np
 
+import concurrent.futures
+import queue
+import threading
+from contextlib import contextmanager
+
 class Buffer():
 	"""
 	Replay buffer for TD-MPC2 training. Based on torchrl.
@@ -14,7 +19,8 @@ class Buffer():
 	def __init__(self, cfg):
 		self.cfg = cfg
 		self._device = torch.device('cuda:0')
-		self._capacity = min(cfg.buffer_size, cfg.steps)
+		# self._capacity = min(cfg.buffer_size, cfg.steps)
+		self._capacity = cfg.buffer_size
 		self._sampler = SliceSampler(
 			num_slices=self.cfg.batch_size,
 			end_key=None,
@@ -44,7 +50,7 @@ class Buffer():
 			storage=storage,
 			sampler=self._sampler,
 			pin_memory=True,
-			prefetch=2,
+			prefetch=32,
 			batch_size=self._batch_size,
 		)
 
@@ -169,4 +175,4 @@ class Buffer():
 		except Exception as e:
 			print(f'Failed to load buffer checkpoint from {filepath}: {e}')
 			return False
-
+		

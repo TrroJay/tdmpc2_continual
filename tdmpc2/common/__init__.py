@@ -61,11 +61,10 @@ TASK_SET = {
     #     'mw-hammer','mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull'
 	# ],
     'cw10':[
-        'mw-hammer','mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull',
+        'mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull',
         'mw-handle-press-side','mw-push-back','mw-shelf-place','mw-window-close','mw-peg-unplug-side'
 	],
     'cw5':[
-        'mw-faucet-close','mw-push','mw-stick-pull',
-        'mw-shelf-place','mw-peg-unplug-side'
+         'mw-hammer','mw-faucet-close','mw-push','mw-stick-pull','mw-handle-press-side'
 	],
 }
