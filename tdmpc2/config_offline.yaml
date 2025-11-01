@@ -2,17 +2,19 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: dog-run
+task: mt5
 obs: state
 episodic: false
 
 # evaluation
 checkpoint: ???
 eval_episodes: 10
-eval_freq: 50000
+eval_freq: 50_000 #50000 
+
+log_freq: 10_000
 
 # training
-steps: 10_000_000
+steps: 1_500_000 #500_000 #2_000_000 
 batch_size: 256
 reward_coef: 0.1
 value_coef: 0.1
@@ -26,8 +28,8 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 1_000_000
-exp_name: test1
+buffer_size: 4_000_000 #2_000_000
+exp_name: mt5
 data_dir: ???
 
 # planning
@@ -72,9 +74,9 @@ save_csv: true
 
 # misc
 compile: false
-save_video: true
+save_video: false
 save_agent: true
-seed: 42
+seed: 1
 
 # convenience
 work_dir: ???
@@ -91,5 +93,10 @@ seed_steps: ???
 bin_size: ???
 
 # personalized
-save_buffer: true
-save_checkpoint_steps: 500000
+save_buffer: false
+save_checkpoint_steps: 1_000_000
+resume: false
+
+# continual learning
+continual_world: false
+refresh_buffer: false

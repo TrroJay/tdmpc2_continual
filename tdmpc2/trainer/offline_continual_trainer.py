@@ -13,20 +13,6 @@ from tensordict.tensordict import TensorDict
 from common.buffer import Buffer
 from trainer.base import Trainer
 
-
-import os
-from copy import deepcopy
-from time import time
-from pathlib import Path
-from glob import glob
-
-import numpy as np
-import torch
-from tqdm import tqdm
-
-from common.buffer import Buffer
-from trainer.base import Trainer
-
 import torch.profiler
 from torch.profiler import profile, ProfilerActivity, record_function
 
@@ -129,7 +115,10 @@ class OfflineContinualTrainer(Trainer):
 				if task_index==0 :
 					_cfg = deepcopy(self.cfg)
 					_cfg.episode_length = L
-					_cfg.buffer_size = max(_cfg.buffer_size * 10, int(10 * E * L))
+					if self.cfg.task in {'cw5', 'cw10'}:
+						_cfg.buffer_size = max(_cfg.buffer_size * 10, int(10 * E * L))
+					else:
+						_cfg.buffer_size =  max(_cfg.buffer_size, int( E * L))
 					print('Initializing buffer with capacity:', _cfg.buffer_size)
 					_cfg.steps = max(_cfg.steps, _cfg.buffer_size)
 					self.buffer = Buffer(_cfg)
@@ -230,8 +219,8 @@ class OfflineContinualTrainer(Trainer):
 			# Evaluate agent periodically
 			if i==0:
 				continue
-			
-			if i % self.cfg.eval_freq == 0 or i % 50000 == 0:
+
+			if i % self.cfg.log_freq == 0 or i % 50000 == 0:
 
 				# 构造一个标准的 metrics 字典
 				log_metrics = {
@@ -261,7 +250,7 @@ class OfflineContinualTrainer(Trainer):
 
 	def train(self):
 		"""Train a TD-MPC2 agent."""
-		assert self.cfg.multitask and self.cfg.task in {'cw5', 'cw10', 'cw20'}
+		assert self.cfg.multitask and self.cfg.task in {'cw5', 'cw10', 'cw20', 'cw-hammer'}
 		self.task_num = len(self.cfg.tasks)
 		self.current_task = 0
 		cumulative_steps = 0

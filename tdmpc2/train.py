@@ -24,7 +24,7 @@ torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision('high')
 
 
-@hydra.main(config_name='config_continual', config_path='.')
+@hydra.main(config_name='config_offline', config_path='.')
 def train(cfg: dict):
 	"""
 	Script for training single-task / multi-task TD-MPC2 agents.
