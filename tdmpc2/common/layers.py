@@ -155,14 +155,17 @@ def enc(cfg, out={}):
 	Returns a dictionary of encoders for each observation in the dict.
 	"""
 	for k in cfg.obs_shape.keys():
+		print("Creating encoder for observation key:", k)
 		if k == 'state':
-			out[k] = mlp(cfg.obs_shape[k][0] + cfg.task_dim, max(cfg.num_enc_layers-1, 1)*[cfg.enc_dim], cfg.latent_dim, act=SimNorm(cfg))
+			if cfg.use_frame_flow:
+				out[k] = StateFlareEncoder(cfg)
+			else:
+				out[k] = mlp(cfg.obs_shape[k][0] + cfg.task_dim, max(cfg.num_enc_layers-1, 1)*[cfg.enc_dim], cfg.latent_dim, act=SimNorm(cfg))
 		elif k == 'rgb':
 			out[k] = conv(cfg.obs_shape[k], cfg.num_channels, act=SimNorm(cfg))
 		else:
 			raise NotImplementedError(f"Encoder for observation type {k} not implemented.")
 	return nn.ModuleDict(out)
-
 
 def api_model_conversion(target_state_dict, source_state_dict):
 	"""
@@ -219,3 +222,109 @@ def api_model_conversion(target_state_dict, source_state_dict):
 	source_state_dict.update(new_state_dict)
 
 	return source_state_dict
+
+class StateFlareEncoder(nn.Module):
+	"""
+	用于'state'观测的 Flare 编码器 (修改版)。
+	
+	它期望 'forward' 方法接收两个参数：
+	1. obs: 完整的观测序列，形状 (T, B, D_obs)
+	2. task: 批次任务，形状 (B, D_task)
+	
+	它返回一个融合后的特征向量，形状为 (B, latent_dim)。
+	"""
+	def __init__(self, cfg):
+		super().__init__()
+		
+		
+		self.cfg = cfg
+		# k 是轨迹长度 T (horizon + 1)
+		self.k = cfg.horizon + 1 
+		self.task_dim = cfg.task_dim
+		
+		# cfg.obs_shape['state'][0] 现在是 *单个* 状态的维度
+		self.single_state_dim = cfg.obs_shape['state'][0]
+		self.enc_dim = cfg.enc_dim
+		self.latent_dim = cfg.latent_dim
+
+		# 1. 共享的 MLP 编码器，用于处理 *单个* 状态向量
+		# (B, single_state_dim + task_dim) -> (B, enc_dim)
+		self.shared_mlp = mlp(self.single_state_dim + self.task_dim, 
+								max(cfg.num_enc_layers-1, 1)*[cfg.enc_dim], 
+								cfg.enc_dim,
+								act=SimNorm(cfg))
+		
+		self.fc = mlp(2*cfg.enc_dim, 
+						[cfg.enc_dim], # 隐藏层
+						self.latent_dim, # 最终输出维度
+						act=SimNorm(cfg))
+
+	def forward(self, obs, task):
+		"""
+		obs: (T, B, D_obs) - T 是轨迹长度 (k)
+		task: (B, D_task)
+		"""
+		# 1. 获取形状
+		assert self.cfg.frame_num == 2
+
+		if obs.ndim == 2:
+			obs = obs.unsqueeze(0)
+		elif obs.ndim != 3:
+			raise ValueError(f"StateFlareEncoder.forward expect obs has the shape of 3D, but receive {tuple(obs.shape)}")
+		
+		T, B, D_obs = obs.shape 
+
+		assert T == self.k, f"输入轨迹长度 ({T}) 与配置的 k ({self.k}) 不匹配"
+		assert D_obs == self.single_state_dim + self.task_dim, "输入 obs 维度与配置不匹配"
+
+		if T >= 2:
+			obs = torch.cat([obs[1:2], obs], dim=0)   # (T+1, B, D_obs)
+		else:
+			obs = torch.cat([obs[:1], obs], dim=0)    # (2, B, D_obs)
+		
+		T+=1
+
+		# 2. Reshape 以进行独立编码
+		# (T, B, D_obs) -> (B, T, D_obs + task_dim)
+		obs_permuted = obs.permute(1, 0, 2).contiguous()
+		
+		# (B, T, D_obs) -> (B*T, D_obs + task_dim)
+		obs_flat = obs_permuted.reshape(B * T, self.single_state_dim + self.task_dim)
+		
+		# 3. 独立编码（通过共享的 MLP）
+		# (B*T, D_obs) -> (B*T, enc_dim)
+		latents_flat = self.shared_mlp(obs_flat)
+		
+		# (B*T, enc_dim) -> (B, T, enc_dim)
+		# latents 现在包含 [z_0_copy, z_0, z_1, ..., z_T-1]
+		latents = latents_flat.view(B, T, self.enc_dim)
+
+		
+		# 4. 计算潜流 (Latent Flow)
+		
+		# latents_current: [z_1, ..., z_T-1] (形状 B, T-1, enc_dim)
+		latents_current = latents[:, 1:, :]
+		
+		# latents_prev: [z_0, ..., z_T-2] (形状 B, T-1, enc_dim)
+		latents_prev = latents[:, :-1, :]
+		
+		# 计算差值 (潜流)
+		# latent_flow: [delta_1, ..., delta_T-1]
+		latent_flow = latents_current - latents_prev.detach()
+		
+		# 5. 融合 (Fusion)
+		# 我们融合 k-1 (即 T-1) 个潜向量和 k-1 (即 T-1) 个潜流
+		
+		# 将潜向量展平: (B, (T-1) * enc_dim)
+		latents_current_flat = latents_current.view(B, -1)
+		
+		# 将潜流展平: (B, (T-1) * enc_dim)
+		latent_flow_flat = latent_flow.view(B, -1)
+		
+		# 将潜向量、潜流和任务向量拼接在一起
+		fused = torch.cat([latents_current_flat, latent_flow_flat, task], dim=1)
+		
+		# 6. 通过最终的 FC 层
+		output = self.fc(fused)
+		
+		return output

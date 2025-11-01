@@ -97,3 +97,7 @@ resume: false
 
 # continual learning
 continual_world: false
+
+# optimal flow
+use_frame_flow: true
+frame_num: 2

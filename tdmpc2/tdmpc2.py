@@ -266,7 +266,10 @@ class TDMPC2(torch.nn.Module):
 	def _update(self, obs, action, reward, terminated, task=None):
 		# Compute targets
 		with torch.no_grad():
-			next_z = self.model.encode(obs[1:], task)
+			if self.cfg.use_frame_flow:
+				next_z = self.model.encode(obs[1:], task)
+			else:
+				next_z = self.model.encode(obs[1:], task)
 			td_targets = self._td_target(next_z, reward, terminated, task)
 
 		# Prepare for update
@@ -276,7 +279,10 @@ class TDMPC2(torch.nn.Module):
 
 		with autocast(device_type=self.device.type):
 			zs = torch.empty(self.cfg.horizon+1, self.cfg.batch_size, self.cfg.latent_dim, device=self.device)
-			z = self.model.encode(obs[0], task)
+			if self.cfg.use_frame_flow:
+				z = self.model.encode(obs[0], task)
+			else:
+				z = self.model.encode(obs[0], task)
 			zs[0] = z
 			consistency_loss = 0
 			for t, (_action, _next_z) in enumerate(zip(action.unbind(0), next_z.unbind(0))):
@@ -362,4 +368,4 @@ class TDMPC2(torch.nn.Module):
 		if task is not None:
 			kwargs["task"] = task
 		torch.compiler.cudagraph_mark_step_begin()
-		return self._update(obs, action, reward, terminated, **kwargs)
+		return self._update(obs, action, reward, terminated, **kwargs)if 
