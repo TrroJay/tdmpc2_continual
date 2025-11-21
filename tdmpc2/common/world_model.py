@@ -119,6 +119,7 @@ class WorldModel(nn.Module):
 		if self.cfg.multitask:
 			z = self.task_emb(z, task)
 		z = torch.cat([z, a], dim=-1)
+		# remove stochasticity for deterministic dynamics
 		return self._dynamics(z)
 
 	def reward(self, z, a, task):

@@ -149,6 +149,7 @@ class TDMPC2(torch.nn.Module):
         obs = obs.to(self.device, non_blocking=True).unsqueeze(0)
         if task is not None:
             task = torch.tensor([task], device=self.device)
+        # In online training, we use MPC for action selection
         if self.cfg.mpc:
             return self.plan(obs, t0=t0, eval_mode=eval_mode, task=task).cpu()
         z = self.model.encode(obs, task)
@@ -199,7 +200,7 @@ class TDMPC2(torch.nn.Module):
                 torch.Tensor: Action to take in the environment.
         """
         # Sample policy trajectories
-        z = self.model.encode(obs, task)
+        z = self.model.encode(obs, task) #encode observation to latent state
         if self.cfg.num_pi_trajs > 0:
             pi_actions = torch.empty(
                 self.cfg.horizon,
@@ -208,6 +209,7 @@ class TDMPC2(torch.nn.Module):
                 device=self.device,
             )
             _z = z.repeat(self.cfg.num_pi_trajs, 1)
+            # use only pi and dynamics to sample actions
             for t in range(self.cfg.horizon - 1):
                 pi_actions[t], _ = self.model.pi(_z, task)
                 _z = self.model.next(_z, pi_actions[t], task)
