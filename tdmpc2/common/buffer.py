@@ -90,6 +90,8 @@ class Buffer():
 
 	def add(self, td):
 		"""Add an episode to the buffer."""
+		# create a new tensor 'episode' to index episodes
+		# torch.full_like creates a tensor of the same shape as td['reward']
 		td['episode'] = torch.full_like(td['reward'], self._num_eps, dtype=torch.int64)
 		if self._num_eps == 0:
 			self._buffer = self._init(td)
