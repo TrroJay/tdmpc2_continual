@@ -25,6 +25,11 @@ class MultitaskWrapper(gym.Wrapper):
 		self.action_space = gym.spaces.Box(
 			low=-1, high=1, shape=(self._action_dim,), dtype=np.float32
 		)
+
+		# Expose a max_episode_steps attribute so external code can query the
+		# timestep limit for the multi-task wrapper. Use the maximum across
+		# contained envs as a reasonable default.
+		self.max_episode_steps = max(self._episode_lengths) if len(self._episode_lengths) > 0 else None
 	
 	@property
 	def task(self):

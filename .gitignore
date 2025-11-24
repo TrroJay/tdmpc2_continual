@@ -2,6 +2,12 @@
 tdmpc2/logs/
 tdmpc2/outputs/
 tdmpc2/wandb/
+tdmpc2/algorithm/runs/
+tdmpc2/algorithm/wandb/
+
+# HPC
+nautilus/*.yaml
+*.key
 
 # HPC
 nautilus/*.yaml

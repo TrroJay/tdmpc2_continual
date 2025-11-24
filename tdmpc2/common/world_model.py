@@ -108,6 +108,7 @@ class WorldModel(nn.Module):
 		if self.cfg.multitask:
 			obs = self.task_emb(obs, task)
 		if self.cfg.obs == 'rgb' and obs.ndim == 5:
+			print("Encoding sequence of rgb images...")
 			return torch.stack([self._encoder[self.cfg.obs](o) for o in obs])
 		return self._encoder[self.cfg.obs](obs)
 
@@ -118,6 +119,7 @@ class WorldModel(nn.Module):
 		if self.cfg.multitask:
 			z = self.task_emb(z, task)
 		z = torch.cat([z, a], dim=-1)
+		# remove stochasticity for deterministic dynamics
 		return self._dynamics(z)
 
 	def reward(self, z, a, task):

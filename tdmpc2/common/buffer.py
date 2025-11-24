@@ -2,7 +2,13 @@ import torch
 from tensordict.tensordict import TensorDict
 from torchrl.data.replay_buffers import ReplayBuffer, LazyTensorStorage
 from torchrl.data.replay_buffers.samplers import SliceSampler
+import argparse
+import numpy as np
 
+import concurrent.futures
+import queue
+import threading
+from contextlib import contextmanager
 
 class Buffer():
 	"""
@@ -13,7 +19,8 @@ class Buffer():
 	def __init__(self, cfg):
 		self.cfg = cfg
 		self._device = torch.device('cuda:0')
-		self._capacity = min(cfg.buffer_size, cfg.steps)
+		# self._capacity = min(cfg.buffer_size, cfg.steps)
+		self._capacity = cfg.buffer_size
 		self._sampler = SliceSampler(
 			num_slices=self.cfg.batch_size,
 			end_key=None,
@@ -42,8 +49,8 @@ class Buffer():
 		return ReplayBuffer(
 			storage=storage,
 			sampler=self._sampler,
-			pin_memory=False,
-			prefetch=0,
+			pin_memory=True,
+			prefetch=32,
 			batch_size=self._batch_size,
 		)
 
@@ -83,6 +90,8 @@ class Buffer():
 
 	def add(self, td):
 		"""Add an episode to the buffer."""
+		# create a new tensor 'episode' to index episodes
+		# torch.full_like creates a tensor of the same shape as td['reward']
 		td['episode'] = torch.full_like(td['reward'], self._num_eps, dtype=torch.int64)
 		if self._num_eps == 0:
 			self._buffer = self._init(td)
@@ -113,3 +122,59 @@ class Buffer():
 		"""Sample a batch of subsequences from the buffer."""
 		td = self._buffer.sample().view(-1, self.cfg.horizon+1).permute(1, 0)
 		return self._prepare_batch(td)
+	
+	# note: save the buffer to disk for continual learning
+	def save_buffer(self, filepath, step):
+		"""Save the current buffer state to disk for continual learning."""
+		if hasattr(self, '_buffer'):
+			# Create checkpoint dictionary with buffer data and metadata
+			cfg_dict = self.cfg.__dict__ if hasattr(self.cfg, '__dict__') else dict(self.cfg)
+			checkpoint = {
+				'buffer_data': self._buffer._storage._storage,  # The actual data storage
+				'num_eps': self._num_eps,
+				'capacity': self._capacity,
+				'step': step,
+				'cfg': cfg_dict,
+				'storage_device': str(self._storage_device),
+			}
+			# Save to specified filepath
+			torch.save(checkpoint, filepath)
+			# print(f'Saved buffer checkpoint with {self._num_eps} episodes to {filepath}')
+		else:
+			print(f'Warning: No buffer data to save at step {step}')
+			
+	def load_buffer_checkpoint(self, filepath):
+		"""Load buffer state from a checkpoint file for continual learning."""
+		try:
+			checkpoint = torch.load(filepath)
+			print(f'Loading buffer checkpoint from {filepath}')
+
+			self.load(checkpoint)
+			
+			# Validate checkpoint structure
+			required_keys = ['buffer_data', 'num_eps', 'capacity', 'step', 'cfg']
+			for key in required_keys:
+				if key not in checkpoint:
+					raise ValueError(f'Missing key "{key}" in checkpoint file')
+			
+			# Restore buffer state
+			self._num_eps = checkpoint['num_eps']
+			self._capacity = checkpoint['capacity']
+
+			# Initialize buffer if not already done
+			if not hasattr(self, '_buffer'):
+				# Create a dummy tensordict for initialization
+				dummy_td = None
+				# we'll initialize after we reconstruct a batched TensorDict below
+			
+			# Attempt to reconstruct a batched TensorDict (num_eps x episode_length x ...) and
+			# load it through the public Buffer.load() method so the storage is initialized
+			# properly via extend(). This avoids relying on torchrl internals.
+			data = checkpoint['buffer_data']
+			num_eps = self._num_eps
+			loaded = False
+			
+		except Exception as e:
+			print(f'Failed to load buffer checkpoint from {filepath}: {e}')
+			return False
+		

@@ -69,12 +69,16 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
 
 	# Multi-task
 	cfg.multitask = cfg.task in TASK_SET.keys()
+
 	if cfg.multitask:
 		cfg.task_title = cfg.task.upper()
 		# Account for slight inconsistency in task_dim for the mt30 experiments
 		cfg.task_dim = 96 if cfg.task == 'mt80' or cfg.get('model_size', 5) in {1, 317} else 64
 	else:
 		cfg.task_dim = 0
+		
 	cfg.tasks = TASK_SET.get(cfg.task, [cfg.task])
+
+	
 
 	return cfg_to_dataclass(cfg)
