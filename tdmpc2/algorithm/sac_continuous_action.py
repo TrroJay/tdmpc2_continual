@@ -38,11 +38,11 @@ class Args:
     # Algorithm specific arguments
     env_id: str = "hammer-v3"
     """the environment id of the task"""
-    total_timesteps: int = 1000000
+    total_timesteps: int = 2000000
     """total timesteps of the experiments"""
-    num_envs: int = 1
+    num_envs: int = 4
     """the number of parallel game environments"""
-    buffer_size: int = int(1e6)
+    buffer_size: int = int(2e6)
     """the replay memory buffer size"""
     gamma: float = 0.99
     """the discount factor gamma"""
@@ -214,7 +214,7 @@ def make_env(env_id, seed, idx, capture_video, run_name):
 
             env = ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE[task_name]()
             env = MetaWorldAdapter(env, seed)
-            # env = gym.wrappers.TimeLimit(env, max_episode_steps=100)  # 注意这里是 100
+            env = gym.wrappers.TimeLimit(env, max_episode_steps=100)  # 注意这里是 100
         else:
             env = gym.make(env_id)
 
@@ -338,17 +338,12 @@ if __name__ == "__main__":
         #             )
         #             break
         if "episode" in infos:
-            print("into:", infos["episode"])
-            for info in infos["episode"]:
-                if info is not None:
-                    print(f"global_step={global_step}, episodic_return={info[0][0]}")
-                    writer.add_scalar(
-                        "charts/episodic_return", info["r"][0], global_step
-                    )
-                    writer.add_scalar(
-                        "charts/episodic_length", info["l"][0], global_step
-                    )
-                    break
+            # print("into:", infos, infos["episode"])
+            info = infos["episode"]
+            if info is not None:
+                # print(f"global_step={global_step}, episodic_return={info['r'][0]}")
+                writer.add_scalar("charts/episodic_return", info["r"][0], global_step)
+                writer.add_scalar("charts/episodic_length", info["l"][0], global_step)
 
         # TRY NOT TO MODIFY: save data to reply buffer; handle `final_observation`
         real_next_obs = next_obs.copy()
