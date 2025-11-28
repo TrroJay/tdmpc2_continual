@@ -9,7 +9,7 @@ episodic: false
 # evaluation
 checkpoint: ???
 eval_episodes: 10
-eval_freq: 50000 #50000 
+eval_freq: 5_000 #50000 
 
 # training
 steps: 4_000_000 
@@ -26,7 +26,7 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 4_000_000 #2_000_000
+buffer_size: 2_000_000 #2_000_000
 exp_name: online
 data_dir: ???
 
@@ -73,7 +73,7 @@ save_csv: true
 # misc
 compile: false
 save_video: false
-save_agent: false
+save_agent: true
 seed: 1
 
 # convenience
@@ -101,3 +101,5 @@ continual_world: false
 # optimal flow
 use_frame_flow: false
 frame_num: 2
+
+num_samplers: 4

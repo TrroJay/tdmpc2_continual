@@ -120,19 +120,29 @@ class Buffer():
 
 	def sample(self):
 		"""Sample a batch of subsequences from the buffer."""
+		# horizon is 3 in cfg, so we sample sequences of length 4
 		td = self._buffer.sample().view(-1, self.cfg.horizon+1).permute(1, 0)
 		return self._prepare_batch(td)
 	
 	# note: save the buffer to disk for continual learning
 	def save_buffer(self, filepath, step):
-		"""Save the current buffer state to disk for continual learning."""
+		"""
+  		Save the current buffer state to disk for continual learning.
+		Content:
+		- checkpoint dict (dict):
+			- buffer_data (the actual data storage)
+			- num_eps (total number of episodes stored)
+			- capacity (buffer capacity)
+			- step (training step at which the buffer is saved)
+			- cfg (configuration dictionary)
+		"""
 		if hasattr(self, '_buffer'):
 			# Create checkpoint dictionary with buffer data and metadata
 			cfg_dict = self.cfg.__dict__ if hasattr(self.cfg, '__dict__') else dict(self.cfg)
 			checkpoint = {
 				'buffer_data': self._buffer._storage._storage,  # The actual data storage
-				'num_eps': self._num_eps,
-				'capacity': self._capacity,
+				'num_eps': self._num_eps, # total num of episodes stored
+				'capacity': self._capacity, 
 				'step': step,
 				'cfg': cfg_dict,
 				'storage_device': str(self._storage_device),

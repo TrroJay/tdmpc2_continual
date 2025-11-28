@@ -47,5 +47,6 @@ def make_env(cfg):
 	assert cfg.obs == 'state', 'This task only supports state observations.'
 	env = ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE[env_id](seed=cfg.seed, render_mode='rgb_array')
 	env = MetaWorldWrapper(env, cfg)
+	# 100 * 2 = 200 steps actually
 	env = Timeout(env, max_episode_steps=100)
 	return env

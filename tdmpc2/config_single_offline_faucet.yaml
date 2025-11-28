@@ -2,20 +2,20 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: cw-hammer
+task: offline-cw-faucet
 obs: state
 episodic: false
 
 # evaluation
 checkpoint: ???
 eval_episodes: 10
-eval_freq: 50_000 #50000 
+eval_freq: 10_000 #50000 
 
-log_freq: 10_000
+log_freq: 200
 
 # training
 steps: 1_000_000 #500_000 #2_000_000 
-batch_size: 64
+batch_size: 256
 reward_coef: 0.1
 value_coef: 0.1
 termination_coef: 1
@@ -29,7 +29,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 4_000_000 #2_000_000
-exp_name: single_offline
+exp_name: single-offline
 data_dir: ???
 
 # planning
@@ -94,9 +94,14 @@ bin_size: ???
 
 # personalized
 save_buffer: false
-save_checkpoint_steps: 200_000
+save_checkpoint_steps: 500_000
 resume: false
 
 # continual learning
 continual_world: true
 refresh_buffer: false
+
+# for customed buffer loading
+chosen_buffer_size: 4_000_000
+
+use_frame_flow: false

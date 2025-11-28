@@ -369,8 +369,9 @@ class ReplayBuffer(BaseBuffer):
         if self.handle_timeout_termination:
             self.timeouts[self.pos] = np.array([info.get("TimeLimit.truncated", False) for info in infos])
 
+        # pos: index of the next episode to be inserted
         self.pos += 1
-        if self.pos == self.buffer_size:
+        if self.pos == self.buffer_size: 
             self.full = True
             self.pos = 0
 

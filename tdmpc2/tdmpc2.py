@@ -339,7 +339,7 @@ class TDMPC2(torch.nn.Module):
         Returns:
                 torch.Tensor: TD-target.
         """
-        action, _ = self.model.pi(next_z, task)
+        action, _ = self.model.pi(next_z, task) # choose the best action 
         discount = (
             self.discount[task].unsqueeze(-1) if self.cfg.multitask else self.discount
         )
@@ -350,10 +350,12 @@ class TDMPC2(torch.nn.Module):
     def _update(self, obs, action, reward, terminated, task=None):
         # Compute targets
         with torch.no_grad():
+            # encode next observations (obs[1:])
             if self.cfg.use_frame_flow:
                 next_z = self.model.encode(obs[1:], task)
             else:
                 next_z = self.model.encode(obs[1:], task)
+            # compute td targets from 5 Q values
             td_targets = self._td_target(next_z, reward, terminated, task)
 
         # Prepare for update
@@ -362,10 +364,11 @@ class TDMPC2(torch.nn.Module):
         # Latent rollout
 
         with autocast(device_type=self.device.type):
+            # note: task_emb is not included here
             zs = torch.empty(
-                self.cfg.horizon + 1,
+                self.cfg.horizon + 1, # horizon = 3
                 self.cfg.batch_size,
-                self.cfg.latent_dim,
+                self.cfg.latent_dim, # latent_dim = 512 
                 device=self.device,
             )
             if self.cfg.use_frame_flow:
@@ -385,6 +388,7 @@ class TDMPC2(torch.nn.Module):
 
             # Predictions
             _zs = zs[:-1]
+            # return all Q values for value loss computation
             qs = self.model.Q(_zs, action, task, return_type="all")
             reward_preds = self.model.reward(_zs, action, task)
             if self.cfg.episodic:

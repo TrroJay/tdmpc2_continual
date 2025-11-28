@@ -40,7 +40,7 @@ class Args:
     """the environment id of the task"""
     total_timesteps: int = 2000000
     """total timesteps of the experiments"""
-    num_envs: int = 4
+    num_envs: int = 1
     """the number of parallel game environments"""
     buffer_size: int = int(2e6)
     """the replay memory buffer size"""
@@ -185,9 +185,9 @@ class MetaWorldAdapter(gym.Wrapper):
 
     def step(self, action):
         reward = 0
-        # 保留原有的 Action Repeat = 2 逻辑
+        # keep Action Repeat = 2 logic
         for _ in range(2):
-            # MetaWorld step 返回: obs, reward, done, info
+            # MetaWorld step returns: obs, reward, done, info
             step_result = self.env.step(action.copy())
             if len(step_result) == 4:
                 obs, r, done, info = step_result
@@ -214,7 +214,7 @@ def make_env(env_id, seed, idx, capture_video, run_name):
 
             env = ALL_V3_ENVIRONMENTS_GOAL_OBSERVABLE[task_name]()
             env = MetaWorldAdapter(env, seed)
-            env = gym.wrappers.TimeLimit(env, max_episode_steps=100)  # 注意这里是 100
+            env = gym.wrappers.TimeLimit(env, max_episode_steps=100) 
         else:
             env = gym.make(env_id)
 

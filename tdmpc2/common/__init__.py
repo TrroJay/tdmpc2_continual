@@ -70,7 +70,10 @@ TASK_SET = {
     'cw5':[
          'mw-hammer','mw-faucet-close','mw-push','mw-stick-pull','mw-handle-press-side'
 	],
-    'cw-hammer':[
+    'offline-cw-hammer':[
          'mw-hammer'
+	],
+    'offline-cw-faucet':[
+         'mw-faucet-close'
 	],
 }
