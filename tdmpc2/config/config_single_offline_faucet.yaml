@@ -28,7 +28,7 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 4_000_000 #2_000_000
+buffer_size: 1_000_000 #2_000_000
 exp_name: single-offline
 data_dir: ???
 
@@ -69,7 +69,7 @@ simnorm_dim: 8
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: true
+enable_wandb: false
 save_csv: true
 
 # misc
@@ -102,6 +102,6 @@ continual_world: true
 refresh_buffer: false
 
 # for customed buffer loading
-chosen_buffer_size: 4_000_000
+chosen_buffer_size: 1_000_000
 
 use_frame_flow: false

@@ -122,20 +122,24 @@ def analyze_trajectories(data, stride=5, target_len=101):
         print(f"unique_ids: {unique_ids.tolist()}")
         print(f"episode head five: {episode[:5].tolist()}{episode[-5:].tolist()}")
 
-        # for i in range(0, len(unique_ids), stride): # stride = 5
-        #     eid = unique_ids[i].item()
-        #     mask = (episode == eid)
+        for i in range(0, 100, 1):  # stride = 5
+            eid = unique_ids[i].item()
+            mask = episode == eid
 
-        #     r_seq = reward[mask]
-        #     # print(f"r_seq head five: {r_seq[:5].tolist()}{r_seq[-5:].tolist()}")
-        #     r_seq = r_seq[1:]
-        #     t_seq = terminated[mask] if terminated is not None else torch.zeros_like(r_seq)
+            r_seq = reward[mask]
+            # print(f"r_seq head five: {r_seq[:5].tolist()}{r_seq[-5:].tolist()}")
+            r_seq = r_seq[1:]
+            t_seq = (
+                terminated[mask] if terminated is not None else torch.zeros_like(r_seq)
+            )
 
-        #     r_sum = float(r_seq.sum())
-        #     is_terminated = bool(t_seq.any())
-        #     length = r_seq.shape[0]
+            r_sum = float(r_seq.sum())
+            is_terminated = bool(t_seq.any())
+            length = r_seq.shape[0]
 
-        #     print(f"轨迹序号 [{int(eid)}]: 长度={length}, 奖励总和={r_sum:.4f}, Terminated={is_terminated}")
+            print(
+                f"轨迹序号 [{int(eid)}]: 长度={length}, 奖励总和={r_sum:.4f}, Terminated={is_terminated}"
+            )
 
     # 策略 C: 扁平格式 [N, ...] 但没有 Episode ID
     # 按照用户要求的 101 长度强制切分
@@ -239,7 +243,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--path",
-        default="/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-handle-press-side/1/online/checkpoints/stage_2000000/buffer_2000000.pt",
+        default="/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-stick-pull/1/online/checkpoints/stage_1000000/buffer_1000000.pt",
         help=".pt 文件路径",
     )
     # ap.add_argument("--path", default='logs/chunk_0.pt', help=".pt 文件路径")
@@ -251,7 +255,7 @@ def main():
     )
     args = ap.parse_args()
 
-    with open("stick_pull_pt_info.log", "w") as f, redirect_stdout(f), redirect_stderr(
+    with open("stick_pull_pt_info2.log", "w") as f, redirect_stdout(f), redirect_stderr(
         f
     ):
         print(f"正在加载文件: {args.path}")
