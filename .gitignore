@@ -4,6 +4,7 @@ tdmpc2/outputs/
 tdmpc2/wandb/
 tdmpc2/algorithm/runs/
 tdmpc2/algorithm/wandb/
+tdmpc2/checkpoints/
 
 # HPC
 nautilus/*.yaml
