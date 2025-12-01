@@ -9,7 +9,7 @@ episodic: false
 # evaluation
 checkpoint: ???
 eval_episodes: 10
-eval_freq: 10_000 #50000 
+eval_freq: 20_000 #50000 
 
 log_freq: 200
 

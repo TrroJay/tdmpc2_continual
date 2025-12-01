@@ -243,7 +243,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--path",
-        default="/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-stick-pull/1/online/checkpoints/stage_1000000/buffer_1000000.pt",
+        default="/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-hammer-3.pt",
         help=".pt 文件路径",
     )
     # ap.add_argument("--path", default='logs/chunk_0.pt', help=".pt 文件路径")
@@ -255,9 +255,7 @@ def main():
     )
     args = ap.parse_args()
 
-    with open("stick_pull_pt_info2.log", "w") as f, redirect_stdout(f), redirect_stderr(
-        f
-    ):
+    with open("hammer_agent.log", "w") as f, redirect_stdout(f), redirect_stderr(f):
         print(f"正在加载文件: {args.path}")
         try:
             obj = torch.load(args.path, map_location="cpu", weights_only=False)

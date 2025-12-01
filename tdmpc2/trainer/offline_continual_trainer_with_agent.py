@@ -16,6 +16,8 @@ from trainer.base import Trainer
 import torch.profiler
 from torch.profiler import profile, ProfilerActivity, record_function
 
+from ..tdmpc2 import TDMPC2
+
 
 class OfflineContinualTrainerWithAgent(Trainer):
     """
@@ -26,6 +28,9 @@ class OfflineContinualTrainerWithAgent(Trainer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._start_time = time()
+        if self.cfg.with_agent:
+            assert os.path.exists(self.cfg.agent_path), f'Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath.'
+            self.agent.load(self.cfg.agent_path)
 
     def eval(self, task_idx=None):
         """Evaluate a TD-MPC2 agent.

@@ -2,14 +2,14 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: mt5
+task: mt2-hammer-faucet
 obs: state
 episodic: false
 
 # evaluation
 checkpoint: ???
-eval_episodes: 10
-eval_freq: 50_000 #50000 
+eval_episodes: 10 # average over 10 episodes
+eval_freq: 20_000 #50000 
 
 log_freq: 10_000
 
@@ -28,8 +28,8 @@ tau: 0.01
 discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
-buffer_size: 4_000_000 #2_000_000
-exp_name: mt5
+buffer_size: 1_000_000 #2_000_000
+exp_name: mt2-hammer-faucet
 data_dir: ???
 
 # planning
@@ -69,7 +69,7 @@ simnorm_dim: 8
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: true
+enable_wandb: false
 save_csv: true
 
 # misc
@@ -94,9 +94,14 @@ bin_size: ???
 
 # personalized
 save_buffer: false
-save_checkpoint_steps: 1_000_000
+save_checkpoint_steps: 500_000
 resume: false
 
 # continual learning
 continual_world: false
 refresh_buffer: false
+
+use_frame_flow: false
+
+with_agent: false
+agent_path: ???
