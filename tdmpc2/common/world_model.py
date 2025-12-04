@@ -91,6 +91,7 @@ class WorldModel(nn.Module):
 		Retrieves the task embedding for a given task ID `task`
 		and concatenates it to the input `x`.
 		"""
+		# task_embed is concatenated along the last dimension of input x
 		if isinstance(task, int):
 			task = torch.tensor([task], device=x.device)
 		emb = self._task_emb(task.long())

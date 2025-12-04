@@ -74,11 +74,11 @@ class TDMPC2(torch.nn.Module):
         # 	self._update = torch.compile(self._update, mode="reduce-overhead")
 
         self.scaler = torch.amp.GradScaler()
-        
-        for k, v in self.model.state_dict().items():
-            print(f"{k}: {v.shape}")
-        
-        assert False, "Stop here to inspect model initialization."
+
+        # for k, v in self.model.state_dict().items():
+        #     print(f"{k}: {v.shape}")
+
+        # assert False, "Stop here to inspect model initialization."
 
     @property
     def plan(self):
@@ -136,72 +136,102 @@ class TDMPC2(torch.nn.Module):
         state_dict = api_model_conversion(self.model.state_dict(), state_dict)
         self.model.load_state_dict(state_dict)
         return
-    
-    def load_single_net(self, fp):
+
+    def load_adapted_net(self, fp):
         """
         Load a saved state dict from filepath (or dictionary) into current agent.
 
         Args:
                 fp (str or dict): Filepath or state dict to load.
         """
+        # load state dict
         if isinstance(fp, dict):
             state_dict = fp
         else:
-            state_dict = torch.load(
-                fp, map_location=self.device, weights_only=False
-            )
-        state_dict = state_dict["model"] if "model" in state_dict else state_dict
-        state_dict = api_model_conversion(self.model.state_dict(), state_dict)
+            state_dict = torch.load(fp, map_location=self.device, weights_only=False)
+        state_dict = (
+            state_dict["model"] if "model" in state_dict else state_dict
+        )  # select model part
+        state_dict = api_model_conversion(
+            self.model.state_dict(), state_dict
+        )  # adapt keys if needed
 
         current_state_dict = self.model.state_dict()
         loaded_state_dict = {}
-        
+
         # Dimensions for splicing logic
         latent_dim = self.cfg.latent_dim
         task_dim = self.cfg.task_dim if self.cfg.multitask else 0
 
         for k, v_new in current_state_dict.items():
+            # print(type(v_new))
             if k in state_dict:
                 v_old = state_dict[k]
+                if not isinstance(v_new, torch.Tensor) or not isinstance(
+                    v_old, torch.Tensor
+                ):
+                    print(f"Skipping non-tensor parameter {k}")
+                    break
+                if ("_pi" in k) or ("_task_emb" in k) or ("_Qs" in k):
+                    print(f"{k} skipped for policy network re-initialization.")
+                    continue
                 if v_new.shape == v_old.shape:
                     loaded_state_dict[k] = v_old
                 else:
-                    # Handle dimension mismatch (likely due to task embedding insertion)
-                    # We assume the structure change is: [z, a] -> [z, task, a] or [z] -> [z, task]
+                    # the structure change is: [z, a] -> [z, task, a] or [z] -> [z, task]
                     # Check if mismatch is only in the last dimension (input features)
-                    if v_new.ndim == v_old.ndim and v_new.shape[:-1] == v_old.shape[:-1]:
+                    if (
+                        v_new.ndim == v_old.ndim
+                        and v_new.shape[:-1] == v_old.shape[:-1]
+                    ):
                         new_in = v_new.shape[-1]
                         old_in = v_old.shape[-1]
-                        
+
                         # We expect new_in > old_in due to added task_dim
                         if new_in > old_in and self.cfg.multitask:
                             print(f"Adapting layer {k}: {v_old.shape} -> {v_new.shape}")
-                            param = v_new.clone() # Start with initialized weights (random task emb)
-                            
+                            # clone method ensures we have a separate copy
+                            param = (
+                                v_new.clone()
+                            )  # Start with initialized weights (random task emb)
+
                             # 1. Copy latent part (0 : latent_dim)
                             # Assuming latent_dim is consistent (e.g. 512)
                             if old_in >= latent_dim:
                                 param[..., :latent_dim] = v_old[..., :latent_dim]
-                                
+
                                 # 2. Copy action part if it exists (latent_dim : end) -> (latent_dim + task_dim : end)
                                 action_part_size = old_in - latent_dim
                                 if action_part_size > 0:
                                     # Ensure dimensions match expectation: new = latent + task + action
-                                    if new_in == latent_dim + task_dim + action_part_size:
-                                        param[..., latent_dim + task_dim:] = v_old[..., latent_dim:]
+                                    if (
+                                        new_in
+                                        == latent_dim + task_dim + action_part_size
+                                    ):
+                                        param[..., latent_dim + task_dim :] = v_old[
+                                            ..., latent_dim:
+                                        ]
                                     else:
-                                        print(f"Warning: Shape mismatch for {k} action part. Expected {latent_dim + task_dim + action_part_size}, got {new_in}. Only latent part loaded.")
-                                
+                                        print(
+                                            f"Warning: Shape mismatch for {k} action part. Expected {latent_dim + task_dim + action_part_size}, got {new_in}. Only latent part loaded."
+                                        )
+
                                 loaded_state_dict[k] = param
                                 continue
-            
+
             # If key not in checkpoint or shape mismatch not handled, keep current initialization
             if k not in loaded_state_dict:
                 loaded_state_dict[k] = v_new
-        
-        self.model.load_state_dict(loaded_state_dict)
-        print(f"Successfully loaded weights from {fp} with task embedding adaptation.")
 
+        with torch.no_grad():
+            for name, param in self.model.named_parameters():
+                if name in loaded_state_dict:
+                    param.data.copy_(loaded_state_dict[name])
+            for name, buf in self.model.named_buffers():
+                if name in loaded_state_dict:
+                    buf.data.copy_(loaded_state_dict[name])
+
+        print(f"Successfully loaded weights from {fp} with task embedding adaptation.")
 
     @torch.no_grad()
     def act(self, obs, t0=False, eval_mode=False, task=None):
@@ -271,7 +301,7 @@ class TDMPC2(torch.nn.Module):
                 torch.Tensor: Action to take in the environment.
         """
         # Sample policy trajectories
-        z = self.model.encode(obs, task) #encode observation to latent state
+        z = self.model.encode(obs, task)  # encode observation to latent state
         if self.cfg.num_pi_trajs > 0:
             pi_actions = torch.empty(
                 self.cfg.horizon,
@@ -369,7 +399,7 @@ class TDMPC2(torch.nn.Module):
         """
         action, info = self.model.pi(zs, task)
         qs = self.model.Q(zs, action, task, return_type="avg", detach=True)
-        self.scale.update(qs[0]) # scale Q values according to tasks 
+        self.scale.update(qs[0])  # scale Q values according to tasks
         qs = self.scale(qs)
 
         # Loss is a weighted sum of Q-values
@@ -410,7 +440,7 @@ class TDMPC2(torch.nn.Module):
         Returns:
                 torch.Tensor: TD-target.
         """
-        action, _ = self.model.pi(next_z, task) # choose the best action 
+        action, _ = self.model.pi(next_z, task)  # choose the best action
         discount = (
             self.discount[task].unsqueeze(-1) if self.cfg.multitask else self.discount
         )
@@ -437,9 +467,9 @@ class TDMPC2(torch.nn.Module):
         with autocast(device_type=self.device.type):
             # note: task_emb is not included here
             zs = torch.empty(
-                self.cfg.horizon + 1, # horizon = 3
+                self.cfg.horizon + 1,  # horizon = 3
                 self.cfg.batch_size,
-                self.cfg.latent_dim, # latent_dim = 512 
+                self.cfg.latent_dim,  # latent_dim = 512
                 device=self.device,
             )
             if self.cfg.use_frame_flow:
@@ -538,8 +568,8 @@ class TDMPC2(torch.nn.Module):
         info = TensorDict(
             {
                 "consistency_loss": consistency_loss,
-                "reward_loss": reward_loss, # reward prediction loss
-                "value_loss": value_loss, # Q value loss
+                "reward_loss": reward_loss,  # reward prediction loss
+                "value_loss": value_loss,  # Q value loss
                 "termination_loss": termination_loss,
                 "total_loss": total_loss,
                 "grad_norm": grad_norm,

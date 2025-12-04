@@ -146,6 +146,9 @@ TASK_SET = {
         "mw-handle-press-side",
     ],
     "mt2-hammer-faucet": ["mw-hammer", "mw-faucet-close"],
+    "mt1-hammer-faucet": ["mw-faucet-close"],
+    "mt1-faucet-hammer": ["mw-hammer"],
+    "mt1-hammer-hammer": ["mw-hammer"],
     # 'cw5':[
     #     'mw-hammer','mw-push-wall','mw-faucet-close','mw-push','mw-stick-pull'
     # ],

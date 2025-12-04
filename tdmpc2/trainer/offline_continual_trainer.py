@@ -26,6 +26,11 @@ class OfflineContinualTrainer(Trainer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._start_time = time()
+        if self.cfg.with_agent:
+            assert os.path.exists(
+                self.cfg.agent_path
+            ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
+            self.agent.load_adapted_net(self.cfg.agent_path)
 
     def eval(self, task_idx=None):
         """Evaluate a TD-MPC2 agent.
@@ -193,36 +198,39 @@ class OfflineContinualTrainer(Trainer):
         # track_size must be a list of integer
 
         if concatenate:
-            
+
             assert isinstance(
-            track_size, list
+                track_size, list
             ), "track_size must be a list of integers or empty."
             td_seqs = []
-            E,L = 0,0
+            E, L = 0, 0
             for index, _track_size in enumerate(track_size):
                 _td_seq = self._load_single_dataset(
                     task_name, task_index, track_size=_track_size
                 )[0]
                 td_seqs.append(_td_seq)
-                if index ==0:
+                if index == 0:
                     E += _td_seq.shape[0]
                     L = _td_seq.shape[1]
-            
-            if self.cfg.refresh_buffer :
+
+            if self.cfg.refresh_buffer:
                 print("Refreshing buffer as per config...")
                 _cfg = deepcopy(self.cfg)
                 _cfg.episode_length = L
-                _cfg.buffer_size = int(E * L )
+                _cfg.buffer_size = int(E * L)
                 _cfg.steps = _cfg.buffer_size
                 self.buffer = Buffer(_cfg)
                 for _td_seq in td_seqs:
-                    self.buffer.load(_td_seq)    
+                    self.buffer.load(_td_seq)
             else:
                 if task_index == 0:
                     _cfg = deepcopy(self.cfg)
                     _cfg.episode_length = L
                     if self.cfg.task in {"cw5", "cw10"}:
-                        assert self.cfg.task not in {"cw5", "cw10"},'Rethink buffer size logic for concatenation in cw5/cw10'
+                        assert self.cfg.task not in {
+                            "cw5",
+                            "cw10",
+                        }, "Rethink buffer size logic for concatenation in cw5/cw10"
                         _cfg.buffer_size = max(_cfg.buffer_size * 10, int(10 * E * L))
                     else:
                         _cfg.buffer_size = max(_cfg.buffer_size, int(E * L))
@@ -233,15 +241,15 @@ class OfflineContinualTrainer(Trainer):
                     if getattr(self.buffer.cfg, "episode_length", None) != L:
                         self.buffer.cfg.episode_length = L
                 for _td_seq in td_seqs:
-                    self.buffer.load(_td_seq)   
-            
+                    self.buffer.load(_td_seq)
+
             return
         else:
 
-            assert isinstance(
-                track_size, int
-            ) or track_size is None, "track_size must be an integer or None."
-            
+            assert (
+                isinstance(track_size, int) or track_size is None
+            ), "track_size must be an integer or None."
+
             td_seq, metadata = self._load_single_dataset(
                 task_name, task_index, track_size=track_size if track_size else None
             )
@@ -349,8 +357,16 @@ class OfflineContinualTrainer(Trainer):
             self._load_dataset(
                 task=task,
                 task_index=self.current_task,
-                track_size=self.cfg.concatenate_buffers_size if hasattr(self.cfg, "concatenate_buffers_size") else self.cfg.buffer_size,
-                concatenate=self.cfg.concatenate_buffers if hasattr(self.cfg, "concatenate_buffers") else False,
+                track_size=(
+                    self.cfg.concatenate_buffers_size
+                    if hasattr(self.cfg, "concatenate_buffers_size")
+                    else self.cfg.buffer_size
+                ),
+                concatenate=(
+                    self.cfg.concatenate_buffers
+                    if hasattr(self.cfg, "concatenate_buffers")
+                    else False
+                ),
             )
 
             self.current_task += 1
@@ -376,7 +392,6 @@ class OfflineContinualTrainer(Trainer):
             self.logger.log(final_eval_metrics, "eval")
 
 
-# ... (rest of the file) ...
 def _is_seq_tensordict(x) -> bool:
     # 期望 obs/action 等是 [E, L, ...]
     try:

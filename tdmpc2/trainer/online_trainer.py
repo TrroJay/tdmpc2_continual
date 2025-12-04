@@ -9,6 +9,7 @@ from envs import make_env
 from tdmpc2 import TDMPC2
 import torch.multiprocessing as mp
 import queue
+import os 
 
 
 class OnlineTrainer(Trainer):
@@ -26,6 +27,11 @@ class OnlineTrainer(Trainer):
         self.weights_queues = []
         self.stop_event = None
         self.sampler_processes = []
+        if self.cfg.with_agent:
+            assert os.path.exists(
+                self.cfg.agent_path
+            ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
+            self.agent.load_adapted_net(self.cfg.agent_path)
 
     def common_metrics(self):
         """Return a dictionary of current metrics."""

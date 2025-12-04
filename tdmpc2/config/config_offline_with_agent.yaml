@@ -2,7 +2,8 @@ defaults:
     - override hydra/launcher: submitit_local
 
 # environment
-task: mt2-hammer-faucet
+task: mt1-faucet-hammer
+# task: mt1-hammer-hammer
 obs: state
 episodic: false
 
@@ -27,7 +28,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 1_000_000 #2_000_000
-exp_name: mt2
+exp_name: mt1
 data_dir: ???
 
 # planning
@@ -102,4 +103,6 @@ refresh_buffer: false
 use_frame_flow: false
 
 with_agent: true
-agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-hammer-3.pt"
+# agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-hammer-3.pt"
+# agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-faucet-close-3.pt"
+agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/offline-cw-faucet/1/single-offline/models/task1_500000.pt"
