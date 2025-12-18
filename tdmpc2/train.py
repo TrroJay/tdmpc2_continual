@@ -20,6 +20,7 @@ from tdmpc2 import TDMPC2
 from trainer.offline_trainer import OfflineTrainer
 from trainer.online_trainer import OnlineTrainer
 from trainer.offline_continual_trainer import OfflineContinualTrainer
+from trainer.online_single_continual_trainer import OnlineSingleContinualTrainer
 from common.logger import Logger
 
 torch.backends.cudnn.benchmark = True
@@ -54,7 +55,10 @@ def train(cfg: dict):
     set_seed(cfg.seed)
     print(colored("Work dir:", "yellow", attrs=["bold"]), cfg.work_dir)
 
-    if cfg.continual_world:
+    if cfg.get("online_single_continual", False):
+        trainer_cls = OnlineSingleContinualTrainer
+        print("Online Single Continual Training")
+    elif cfg.continual_world:
         trainer_cls = OfflineContinualTrainer
         print("Continual World Training")
     elif cfg.multitask:
@@ -62,6 +66,7 @@ def train(cfg: dict):
         print("Multi-task Training")
     else:
         trainer_cls = OnlineTrainer
+    
     trainer = trainer_cls(
         cfg=cfg,
         env=make_env(cfg),

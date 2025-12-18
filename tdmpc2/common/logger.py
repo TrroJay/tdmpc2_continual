@@ -369,7 +369,7 @@ class Logger:
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
-            if category in {"train", "eval"}:
+            if category in {"train", "eval","dynamic_maintain"}:
                 xkey = "step"
             elif category == "pretrain":
                 xkey = "iteration"

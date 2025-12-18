@@ -103,3 +103,13 @@ use_frame_flow: false
 frame_num: 2
 
 num_samplers: 4
+
+# single continual learning
+online_single_continual: false # multitask: true, continual_world: false
+with_agent: false
+agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mt2-hammer-faucet/1/mt2-hammer-faucet/models/final.pt"
+use_global_buffer: false
+global_buffer_tasks: ["mw-faucet-close","mw-hammer"] #note load according to index
+global_buffer_len: ["1000000","1000000"]
+global_buffer_size: 2000000
+use_dynamic_maintain: false

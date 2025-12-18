@@ -11,53 +11,103 @@ from tensordict.tensordict import TensorDict
 
 from common.buffer import Buffer
 from trainer.base import Trainer
+from envs import make_env
 
 
-class OfflineTrainer(Trainer):
+class OnlineSingleContinualTrainer(Trainer):
     """Trainer class for multi-task offline TD-MPC2 training."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._step = 0
+        self._ep_idx = 0
         self._start_time = time()
+
+        self.num_samplers = self.cfg.num_samplers  # 假设 cfg.num_samplers 已定义
+        self.data_queue = None
+        self.weights_queues = []
+        self.stop_event = None
+        self.sampler_processes = []
+        # todo: change agent to true agent with limited interation nums
         if self.cfg.with_agent:
             assert os.path.exists(
                 self.cfg.agent_path
             ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
             self.agent.load_adapted_net(self.cfg.agent_path)
 
-    def eval(self):
-        """Evaluate a TD-MPC2 agent."""
+        # create eval env for each task
+        # self.eval_env = None
+        # if self.cfg.use_global_buffer:
+        #     _cfg=deepcopy(self.cfg)
+        #     _cfg.tasks = self.cfg.global_buffer_tasks
+        #     _cfg.task = "single_continual_eval"
+        #     if _cfg.get("multitask", False):
+        #         if not _cfg.multitask:
+        #             print("Changeing multitask to True for eval envs.")
+        #         _cfg.multitask = True
+        #     self.eval_env = make_env(
+        #         _cfg,
+        #     )
+
+    def common_metrics(self):
+        """Return a dictionary of current metrics."""
+        elapsed_time = time() - self._start_time
+        return dict(
+            step=self._step,
+            episode=self._ep_idx,
+            elapsed_time=elapsed_time,
+            steps_per_second=self._step / elapsed_time,
+        )
+
+    def _eval(self, task_idx=None):
         results = dict()
-        for task_idx in range(len(self.cfg.tasks)):
+        if task_idx is None:  # for multi-task eval
+            task_range = range(0, len(self.cfg.tasks))
+        else:  # eval single task
+            task_index = len(self.cfg.tasks) - 1
+            task_range = [task_index]
+        for t_idx in task_range:
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
-                obs, done, ep_reward, t = self.env.reset(task_idx), False, 0, 0
+                obs, done, ep_reward, t = self.env.reset(t_idx), False, 0, 0
                 while not done:
                     torch.compiler.cudagraph_mark_step_begin()
-                    action = self.agent.act(
-                        obs, t0=t == 0, eval_mode=True, task=task_idx
-                    )
+                    action = self.agent.act(obs, t0=t == 0, eval_mode=True, task=t_idx)
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
                     t += 1
                 ep_rewards.append(ep_reward)
-                ep_successes.append(info["success"])
+                ep_successes.append(info.get("success", 0))
             results.update(
                 {
-                    f"episode_reward+{self.cfg.tasks[task_idx]}": np.nanmean(
+                    f"episode_reward+{self.cfg.tasks[t_idx]}": np.nanmean(ep_rewards),
+                    f"episode_success+{self.cfg.tasks[t_idx]}": np.nanmean(
+                        ep_successes
+                    ),
+                    f"episode_reward_min+{self.cfg.tasks[t_idx]}": np.nanmin(
                         ep_rewards
                     ),
-                    f"episode_success+{self.cfg.tasks[task_idx]}": np.nanmean(
+                    f"episode_success_min+{self.cfg.tasks[t_idx]}": np.nanmin(
                         ep_successes
                     ),
                 }
             )
+            # for i, (rew, suc) in enumerate(zip(ep_rewards, ep_successes)):
+            #     results[f"episode_reward_all+{self.cfg.tasks[t_idx]}/ep{i}"] = rew
+            #     results[f"episode_success_all+{self.cfg.tasks[t_idx]}/ep{i}"] = suc
+
         return results
 
-    def _load_single_dataset(
-        self, task_name, task_index, track_size=None
-    ) -> (TensorDict, dict):
+    def eval(self, mode="single"):
+        """Evaluate a TD-MPC2 agent."""
+        if mode == "single":
+            return self._eval(-1)
+        else:  # eval global and current task
+            return self._eval()
 
+    def _load_single_dataset(
+        self, task_name, task_index, track_size=None, mode="single"
+    ) -> (TensorDict, dict):
         import re
 
         # todo: optimize the path search logic
@@ -165,11 +215,17 @@ class OfflineTrainer(Trainer):
                         f"Processed file {processed_path} already exists, skipping save."
                     )
 
+            if mode == "global" and self.cfg.use_global_buffer:
+                # todo: change the episodes number
+                td_seq["task"] = torch.full_like(td_seq["task"], task_index)
+                print(f"task {task_name} set to {task_index} for global buffer.")
+                print(f"Using only first {1000} episodes for global buffer.")
+                td_seq = td_seq[:1000]
+
         return td_seq, metadata
 
-    def _load_dataset(self):
+    def _load_dataset(self, mode="single"):  # mode: single or global
         """Load dataset for offline training."""
-
         if self.cfg.task in {"mt30", "mt80"}:
 
             fp = Path(os.path.join(self.cfg.data_dir, "*.pt"))
@@ -200,23 +256,25 @@ class OfflineTrainer(Trainer):
                     f"WARNING: buffer has {self.buffer.num_eps} episodes, expected {expected_episodes} episodes for {self.cfg.task} task set."
                 )
         else:
-
-            if self.cfg.task == "mt2-hammer-faucet":
-                buffer_scale = 2
-            elif self.cfg.task == "mt5":
-                buffer_scale = 5
-            else:
+            if mode == "single":
+                load_tasks_names = self.cfg.tasks
+                track_size = [self.cfg.buffer_size]
+                if self.cfg.task == "mt2-hammer-faucet":
+                    buffer_scale = 2
+                elif self.cfg.task == "mt5":
+                    buffer_scale = 5
+                else:
+                    buffer_scale = 1
+            elif mode == "global":
+                load_tasks_names = self.cfg.global_buffer_tasks
+                track_size = self.cfg.global_buffer_size
                 buffer_scale = 1
 
-            current_task = 0
-
-            for task in self.cfg.tasks:
+            for task_index, task in enumerate(load_tasks_names):
 
                 print(
-                    f"Starting task {current_task} ({task}), training for {self.cfg.steps} iterations..."
+                    f"Starting task {task_index} ({task}), training for {self.cfg.steps} iterations..."
                 )
-                task_index = current_task
-                track_size = self.cfg.buffer_size
 
                 # Normalize task name: strip trailing 'v3' if present, ensure 'mw-' prefix
                 task_name = task
@@ -225,41 +283,87 @@ class OfflineTrainer(Trainer):
                 if not task_name.startswith("mw-"):
                     task_name = "mw-" + task_name
 
+                # todo: edit _load_single_dataset
                 td_seq, metadata = self._load_single_dataset(
-                    task_name, task_index, track_size=track_size if track_size else None
+                    task_name,
+                    task_index,
+                    track_size=(
+                        track_size[task_index] if track_size[task_index] else None
+                    ),
+                    mode=mode,
                 )
 
                 E, L = td_seq.shape[:2]
 
-                if task_index == 0:
-                    _cfg = deepcopy(self.cfg)
-                    _cfg.episode_length = L
-                    _cfg.buffer_size = max(
-                        _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
-                    )
-                    print("Initializing buffer with capacity:", _cfg.buffer_size)
-                    # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
-                    self.buffer = Buffer(_cfg)
-                else:
-                    if getattr(self.buffer.cfg, "episode_length", None) != L:
-                        self.buffer.cfg.episode_length = L
-                self.buffer.load(td_seq)
+                if mode == "single":
+                    if task_index == 0:
+                        # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
+                        _cfg = deepcopy(self.cfg)
+                        _cfg.episode_length = L
+                        _cfg.buffer_size = max(
+                            _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
+                        )
+                        print("Initializing buffer with capacity:", _cfg.buffer_size)
+                        self.buffer = Buffer(_cfg)
+                    else:
+                        if getattr(self.buffer.cfg, "episode_length", None) != L:
+                            self.buffer.cfg.episode_length = L
+                    self.buffer.load(td_seq)
+
+                elif mode == "global":
+                    if task_index == 0:
+                        _cfg = deepcopy(self.cfg)
+                        _cfg.episode_length = L
+                        _cfg.buffer_size = self.cfg.global_buffer_size
+                        print("Initializing buffer with capacity:", _cfg.buffer_size)
+                        self.buffer_global = Buffer(_cfg)
+                    else:
+                        if getattr(self.buffer_global.cfg, "episode_length", None) != L:
+                            self.buffer_global.cfg.episode_length = L
+                    self.buffer_global.load(td_seq)
 
                 print(f"Loaded sequences: episodes={E}, length={L}")
 
-                current_task += 1
+    def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
+        """Creates a TensorDict for a new episode."""
+        if isinstance(obs, dict):
+            obs = TensorDict(obs, batch_size=(), device="cpu")
+        else:
+            obs = obs.unsqueeze(0).cpu()
+        if action is None:
+            action = torch.full_like(self.env.rand_act(), float("nan"))
+        if reward is None:
+            reward = torch.tensor(float("nan"))
+        if terminated is None:
+            terminated = torch.tensor(float("nan"))
+
+        # 新增：处理 task 字段
+        if task is None:
+            task = torch.tensor(0, dtype=torch.long)
+        elif not isinstance(task, torch.Tensor):
+            task = torch.tensor(task, dtype=torch.long)
+        task = task.cpu()
+
+        td = TensorDict(
+            obs=obs,
+            action=action.unsqueeze(0),
+            reward=reward.unsqueeze(0),
+            terminated=terminated.unsqueeze(0),
+            task=task.unsqueeze(0),  # 将 task 加入 TensorDict
+            batch_size=(1,),
+        )
+        return td
 
     def train(self):
         """Train a TD-MPC2 agent."""
-        # assert self.cfg.multitask and self.cfg.task in {
-        #     "mt30",
-        #     "mt80",
-        #     "mt5",
-        #     "mt2-hammer-faucet",
-        #     "mt1-hammer-faucet",
-        # }, "Offline training only supports multitask training with mt30 or mt80 task sets."
-         train_metrics, done, eval_next = {}, True, False
-        while self._step <= self.cfg.steps:
+
+        if self.cfg.use_global_buffer:
+            self._load_dataset(mode="global")
+
+        current_task_idx = len(self.cfg.tasks) - 1
+
+        train_metrics, dynamic_maintain_metrics, done, eval_next = {}, {}, True, False
+        while self._step <= self.cfg.steps:  # the interation steps
             # Evaluate agent periodically
             if self._step % self.cfg.eval_freq == 0:
                 eval_next = True
@@ -267,8 +371,13 @@ class OfflineTrainer(Trainer):
             # Reset environment
             if done:
                 if eval_next:
-                    eval_metrics = self.eval()
+
+                    if self.cfg.use_global_buffer:
+                        eval_metrics.update(self.eval(mode="global"))
+                    else:
+                        eval_metrics = self.eval(mode="single")
                     eval_metrics.update(self.common_metrics())
+
                     self.logger.log(eval_metrics, "eval")
                     eval_next = False
 
@@ -288,22 +397,29 @@ class OfflineTrainer(Trainer):
                     )
                     train_metrics.update(self.common_metrics())
                     self.logger.log(train_metrics, "train")
+
                     # add tds to replay buffer
                     self._ep_idx = self.buffer.add(torch.cat(self._tds))
 
-                obs = self.env.reset()
-                self._tds = [self.to_td(obs)]
+                obs = self.env.reset(current_task_idx)
+                self._tds = [self.to_td(obs, task=current_task_idx)]
 
             # Collect experience
             if self._step > self.cfg.seed_steps:
                 # If configured, prefer external SAC policy for collection
-                action = self.agent.act(obs, t0=len(self._tds) == 1)
+                action = self.agent.act(
+                    obs, t0=len(self._tds) == 1, task=current_task_idx
+                )
             else:
                 # random collection during seeding
                 action = self.env.rand_act()
             obs, reward, done, info = self.env.step(action)
             # create and store step to TensorDict by episode
-            self._tds.append(self.to_td(obs, action, reward, info["terminated"]))
+            self._tds.append(
+                self.to_td(
+                    obs, action, reward, info["terminated"], task=current_task_idx
+                )
+            )
 
             # Update agent
             if self._step >= self.cfg.seed_steps:
@@ -313,18 +429,20 @@ class OfflineTrainer(Trainer):
                 else:
                     num_updates = 1
                 for _ in range(num_updates):
-                    _train_metrics = self.agent.update(self.buffer)
+                    _train_metrics = self.agent.update(self.buffer, mode="basic")
+                    _dynamic_maintain_metrics = self.agent.update(
+                        self.buffer_global, mode="dynamic_maintain"
+                    )
+                # todo:
                 train_metrics.update(_train_metrics)
+                dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
+                self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
 
-            if (
-                self._step % self.cfg.save_checkpoint_steps == 0 or self._step == 50000
-            ) and self._step > 0:
+            if (self._step % self.cfg.save_checkpoint_steps == 0) and self._step > 0:
                 self.logger.save_checkpoint(
                     stage=self._step, agent=self.agent, buffer=self.buffer
                 )
-
             self._step += 1
-
         self.logger.finish(self.agent)
 
 

@@ -38,7 +38,7 @@ def summarize(x):
     return type(x).__name__
 
 
-def analyze_trajectories(data, stride=5, target_len=101):
+def analyze_trajectories(data, stride=1, target_len=101):
     """
     分析轨迹数据：
     1. 识别数据结构（序列化 vs 扁平化）。
@@ -89,12 +89,13 @@ def analyze_trajectories(data, stride=5, target_len=101):
     # 这种格式下，数据已经按轨迹分好了
     if reward.ndim == 2:
         print("A")
-        num_trajs = reward.shape[0]
+        num_trajs = min(reward.shape[0], 1000)
         actual_len = reward.shape[1]
         print(f"模式识别: 序列化格式 (Shape: {reward.shape})")
 
         for i in range(0, num_trajs, stride):
             r_seq = reward[i]
+            r_seq = r_seq[1:]
             # 如果 terminated 不存在，默认为 False
             t_seq = terminated[i] if terminated is not None else torch.zeros_like(r_seq)
 
@@ -171,12 +172,49 @@ def analyze_trajectories(data, stride=5, target_len=101):
     print("-" * 60)
 
 
+def analyze_task_emb(tensor):
+    """专门分析 Task Embedding Tensor"""
+    # 简单的形状检查，防止对不相关的 tensor 报错
+
+    print("\n" + "=" * 60)
+    print(f"*** 发现 Task Embedding Tensor (Key匹配, Shape: {tensor.shape}) ***")
+
+    # 确保在 CPU 上计算
+    t = tensor.float().cpu()
+
+    # 1. 按维度求平均 (Mean over tasks for each dimension) -> (64,)
+    mean_dim = t.mean(dim=0)
+    std_dim = t.std(dim=0)
+
+    # 2. Embedding 模长
+    norms = t.norm(dim=1)
+
+    print(f"1. 64维按维度求平均 (Mean vector):")
+    # 格式化打印，避免一行太长
+    mean_list = mean_dim.tolist()
+    print(f"   [{', '.join(f'{x:.4f}' for x in mean_list[:8])}, ... (共64维)]")
+    print(
+        f"   统计: Min={mean_dim.min().item():.4f}, Max={mean_dim.max().item():.4f}, Mean={mean_dim.mean().item():.4f}"
+    )
+
+    print(f"2. 维度标准差 (Std vector):")
+    print(
+        f"   统计: Min={std_dim.min().item():.4f}, Max={std_dim.max().item():.4f}, Mean={std_dim.mean().item():.4f}"
+    )
+
+    print(f"3. Embedding 模长统计 (Norms of {t.shape[0]} vectors):")
+    print(f"   Mean: {norms.mean().item():.4f}, Std: {norms.std().item():.4f}")
+    print(f"   Min:  {norms.min().item():.4f}, Max: {norms.max().item():.4f}")
+
+    print("=" * 60 + "\n")
+
+
 def inspect(
     obj,
     prefix="",
     depth=0,
     max_depth=5,
-    limit=50,
+    limit=100,
     print_values=False,
     value_numel_thresh=32,
 ):
@@ -194,6 +232,10 @@ def inspect(
                 except Exception as e:
                     print(f"{indent}  [{k}] <unreadable: {e}>")
                     continue
+
+                if "_task_emb.weight" in str(k) and isinstance(v, torch.Tensor):
+                    analyze_task_emb(v)
+
                 head = f"{indent}  [{k}] -> {summarize(v)}"
                 shp = shape_of(v)
                 print(head + (f", shape={shp}" if shp else ""))
@@ -255,16 +297,16 @@ def main():
     )
     args = ap.parse_args()
 
-    with open("mt2-hammer-and-faucet.log", "w") as f, redirect_stdout(
-        f
-    ), redirect_stderr(f):
+    with open(
+        "pt_info/agent_mt2-hammer-faucet_mt2-hammer-faucet.log", "w"
+    ) as f, redirect_stdout(f), redirect_stderr(f):
         print(f"正在加载文件: {args.path}")
         try:
             obj = torch.load(args.path, map_location="cpu", weights_only=False)
             print("root:", summarize(obj))
 
             # 执行你要求的轨迹分析
-            analyze_trajectories(obj, stride=5, target_len=101)
+            analyze_trajectories(obj, stride=1, target_len=101)
 
             print("\n=== 原始结构概览 ===")
             inspect(

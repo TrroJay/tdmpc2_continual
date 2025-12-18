@@ -12,7 +12,7 @@ eval_episodes: 10
 eval_freq: 50_000 #50000 
 
 # training
-steps: 1_500_000 
+steps: 1_000_000 
 batch_size: 256
 reward_coef: 0.1
 value_coef: 0.1
@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 2_000_000 #2_000_000
-exp_name: online
+exp_name: online-size-19-with-embed
 data_dir: ???
 
 # planning
@@ -104,7 +104,9 @@ frame_num: 2
 
 num_samplers: 4
 
-with_agent: true
+with_agent: false
 # agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-hammer-3.pt"
-agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-faucet-close-3.pt"
+# agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-faucet-close-3.pt"
 # agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/offline-cw-faucet/1/single-offline/models/task1_500000.pt"
+
+online_single_continual: true
