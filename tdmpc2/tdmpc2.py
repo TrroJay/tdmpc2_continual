@@ -170,12 +170,14 @@ class TDMPC2(torch.nn.Module):
                 if (
                     ("_pi" in k)
                     # or ("_task_emb" in k)
-                    # or ("_Qs" in k)
-                    # or ("_target_Qs_params" in k)
-                    # or ("_detach_Qs_params" in k)
+                    or ("_Qs" in k)
+                    or ("_target_Qs_params" in k)
+                    or ("_detach_Qs_params" in k)
                 ):
                     print(f"{k} skipped for policy network re-initialization.")
                     continue
+                # if "_task_emb" in k:
+                #     v_old = v_old[0, :]
                 if v_new.shape == v_old.shape:
                     loaded_state_dict[k] = v_old
                 else:
@@ -585,11 +587,11 @@ class TDMPC2(torch.nn.Module):
         info.update(pi_info)
 
         return info.detach().mean()
-    
+
     def _update_dynamic(self, obs, action, reward, terminated, task=None):
         """
         _update_dynamic
-                Bind pi & Q network update for dynamic maintain 
+                Bind pi & Q network update for dynamic maintain
         Args:
                 obs (torch.Tensor): Observations.
                 action (torch.Tensor): Actions.
@@ -690,7 +692,7 @@ class TDMPC2(torch.nn.Module):
                 + self.cfg.termination_coef * termination_loss
             )
 
-        # Update model, scaler for autocast 
+        # Update model, scaler for autocast
         # total_loss.backward()
         self.scaler.scale(total_loss).backward()
         self.scaler.unscale_(self.optim)
@@ -731,7 +733,6 @@ class TDMPC2(torch.nn.Module):
             )
 
         return info.detach().mean()
-    
 
     def update(self, buffer, mode="basic"):
         """
@@ -748,8 +749,91 @@ class TDMPC2(torch.nn.Module):
         if task is not None:
             kwargs["task"] = task
         torch.compiler.cudagraph_mark_step_begin()
-        if mode== "basic":
+        if mode == "basic":
             return self._update(obs, action, reward, terminated, **kwargs)
         elif mode == "dynamic_maintain":
             return self._update_dynamic(obs, action, reward, terminated, **kwargs)
-            
+
+    @torch.no_grad()
+    def cal_episodes_value(
+        self, obs, action, reward, terminated, task=None
+    ) -> torch.Tensor:
+        """
+        Calculate the value of a trajectory based on prediction error.
+
+        Args:
+                obs (torch.Tensor): Observations.
+                action (torch.Tensor): Actions.
+                reward (torch.Tensor): Rewards.
+                terminated (torch.Tensor): Termination signals.
+                task (torch.Tensor): Task index (only used for multi-task experiments).
+
+        Returns:
+                torch.Tensor: Estimated value of the trajectory.
+        """
+        self.model.eval()
+        device = self.device
+
+        # Move inputs to device
+        obs = obs.to(device)
+        action = action.to(device)
+        reward = reward.to(device)
+        if task is not None:
+            task = task.to(device)
+
+        # Encode observations
+        z = self.model.encode(obs, task)
+
+        # Prepare inputs and targets (predict t+1 from t)
+        z_curr = z[:, :-1]
+        z_next_target = z[:, 1:]
+        action_curr = action[:, :-1]
+        reward_curr = reward[:, :-1]
+
+        # Flatten for batch processing
+        E, L_minus_1, D = z_curr.shape
+        print(f"Episodes: {E}, Length-1: {L_minus_1}, Latent Dim: {D}")
+        z_curr_flat = z_curr.reshape(-1, D)
+        action_curr_flat = action_curr.reshape(-1, action_curr.shape[-1])
+        print("shape of z", z_curr_flat.shape)
+        print("shape of action", action_curr_flat.shape)
+
+        task_flat = None
+        if task is not None:
+            if task.ndim == 2:
+                print("2task shape:", task.shape)
+                task_flat = task[:, :-1]
+                print("2task shape:", task_flat.shape)
+                task_flat = task_flat.reshape(-1)
+            elif task.ndim == 1:  # Assuming task per episode
+                task_flat = task.unsqueeze(1).repeat(1, L_minus_1).reshape(-1)
+            else:
+                task_flat = task
+
+        print("task shape:", task_flat.shape)
+        # Predict
+        z_next_pred_flat = self.model.next(z_curr_flat, action_curr_flat, task_flat)
+        print("z shape", z_next_pred_flat.shape)
+        reward_pred_flat = self.model.reward(z_curr_flat, action_curr_flat, task_flat)
+        print("predicted reward shape:", reward_pred_flat.shape)
+        print("top 10 reward pred:", reward_pred_flat[:5])
+        reward_curr = reward_curr.reshape(-1, 1)
+        print("current reward shape:", reward_curr.shape)
+        reward_loss = math.soft_ce(reward_pred_flat, reward_curr, self.cfg).mean(dim=-1)
+
+        z_next_pred = z_next_pred_flat.view(E, L_minus_1, D)
+        # reward_pred = reward_pred_flat.view(E, L_minus_1, self.cfg.num_bins)
+
+        # Calculate MSE
+        consistency_loss = F.mse_loss(
+            z_next_pred, z_next_target, reduction="none"
+        ).mean(dim=-1)
+        # reward_loss = F.mse_loss(reward_pred, reward_curr, reduction="none").squeeze(-1)
+
+        # Sum over trajectory
+        traj_value = (
+            self.cfg.consistency_coef * consistency_loss
+            + self.cfg.reward_coef * reward_loss
+        ).sum(dim=1)
+
+        return traj_value.cpu()

@@ -23,6 +23,7 @@ CONSOLE_FORMAT = [
 CAT_TO_COLOR = {
     "pretrain": "yellow",
     "train": "blue",
+    "dynamic_maintain": "blue",
     "eval": "green",
     "cw_train": "magenta",
     "cw_eval": "cyan",
@@ -369,7 +370,7 @@ class Logger:
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
-            if category in {"train", "eval","dynamic_maintain"}:
+            if category in {"train", "eval", "dynamic_maintain"}:
                 xkey = "step"
             elif category == "pretrain":
                 xkey = "iteration"
@@ -403,4 +404,5 @@ class Logger:
                             "red",
                         )
                     )
-        self._print(d, category)
+        if category not in { "dynamic_maintain"}:
+            self._print(d, category)

@@ -35,6 +35,14 @@ class OnlineSingleContinualTrainer(Trainer):
             ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
             self.agent.load_adapted_net(self.cfg.agent_path)
 
+        if self.cfg.use_value_selection:
+            print("Using value-based selection to load dataset. Loading agent...")
+            assert os.path.exists(
+                self.cfg.old_agent_path
+            ), f"Checkpoint {self.cfg.old_agent_path} not found! Must be a valid filepath."
+            self.old_agent = deepcopy(self.agent)
+            self.old_agent.load_adapted_net(self.cfg.old_agent_path)
+
         # create eval env for each task
         # self.eval_env = None
         # if self.cfg.use_global_buffer:
@@ -104,6 +112,40 @@ class OnlineSingleContinualTrainer(Trainer):
             return self._eval(-1)
         else:  # eval global and current task
             return self._eval()
+
+    # todo: test Q\R\S and different nums and different Loss
+    def select_best_episodes(self, td_seq: TensorDict, num_episodes: int) -> TensorDict:
+        """Select the best episodes based on prediction error."""
+        print("Selecting best episodes based on prediction error...")
+
+        obs = td_seq["obs"]
+        action = td_seq["action"]
+        reward = td_seq["reward"]
+        terminated = td_seq["terminated"]
+        task = td_seq.get("task", None)
+        print("task shape:", task.shape)
+
+        agent_scores = self.agent.cal_episodes_value(
+            obs, action, reward, terminated, task
+        )
+
+        old_agent_scores = self.old_agent.cal_episodes_value(
+            obs, action, reward, terminated, task
+        )
+
+        total_scores = (
+            old_agent_scores + agent_scores
+        )  # Combine scores from both agents
+
+        if num_episodes > len(total_scores):
+            num_episodes = len(total_scores)
+
+        # Select largest errors
+        topk = torch.topk(total_scores, k=num_episodes)
+        indices = topk.indices
+
+        print(f"Selected episode indices: {indices.tolist()}")
+        return td_seq[indices]
 
     def _load_single_dataset(
         self, task_name, task_index, track_size=None, mode="single"
@@ -220,7 +262,10 @@ class OnlineSingleContinualTrainer(Trainer):
                 td_seq["task"] = torch.full_like(td_seq["task"], task_index)
                 print(f"task {task_name} set to {task_index} for global buffer.")
                 print(f"Using only first {1000} episodes for global buffer.")
-                td_seq = td_seq[:1000]
+                td_seq = td_seq[:3000]
+                td_seq = self.select_best_episodes(
+                    td_seq, num_episodes=self.cfg.selected_episodes_nums[task_index]
+                )
 
         return td_seq, metadata
 
@@ -256,6 +301,7 @@ class OnlineSingleContinualTrainer(Trainer):
                     f"WARNING: buffer has {self.buffer.num_eps} episodes, expected {expected_episodes} episodes for {self.cfg.task} task set."
                 )
         else:
+
             if mode == "single":
                 load_tasks_names = self.cfg.tasks
                 track_size = [self.cfg.buffer_size]
@@ -267,14 +313,12 @@ class OnlineSingleContinualTrainer(Trainer):
                     buffer_scale = 1
             elif mode == "global":
                 load_tasks_names = self.cfg.global_buffer_tasks
-                track_size = self.cfg.global_buffer_size
+                track_size = self.cfg.global_buffer_len
                 buffer_scale = 1
 
             for task_index, task in enumerate(load_tasks_names):
 
-                print(
-                    f"Starting task {task_index} ({task}), training for {self.cfg.steps} iterations..."
-                )
+                print(f"Starting loading task {task_index} ({task})")
 
                 # Normalize task name: strip trailing 'v3' if present, ensure 'mw-' prefix
                 task_name = task
@@ -373,7 +417,7 @@ class OnlineSingleContinualTrainer(Trainer):
                 if eval_next:
 
                     if self.cfg.use_global_buffer:
-                        eval_metrics.update(self.eval(mode="global"))
+                        eval_metrics = self.eval(mode="global")
                     else:
                         eval_metrics = self.eval(mode="single")
                     eval_metrics.update(self.common_metrics())
@@ -397,6 +441,9 @@ class OnlineSingleContinualTrainer(Trainer):
                     )
                     train_metrics.update(self.common_metrics())
                     self.logger.log(train_metrics, "train")
+                    if self.cfg.use_dynamic_maintain:
+                        dynamic_maintain_metrics.update(self.common_metrics())
+                        self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
 
                     # add tds to replay buffer
                     self._ep_idx = self.buffer.add(torch.cat(self._tds))
@@ -430,15 +477,26 @@ class OnlineSingleContinualTrainer(Trainer):
                     num_updates = 1
                 for _ in range(num_updates):
                     _train_metrics = self.agent.update(self.buffer, mode="basic")
-                    _dynamic_maintain_metrics = self.agent.update(
-                        self.buffer_global, mode="dynamic_maintain"
-                    )
+                    if self.cfg.use_dynamic_maintain:
+                        _dynamic_maintain_metrics = self.agent.update(
+                            self.buffer_global, mode="dynamic_maintain"
+                        )
                 # todo:
                 train_metrics.update(_train_metrics)
-                dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
-                self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
+                if self.cfg.use_dynamic_maintain:
+                    dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
-            if (self._step % self.cfg.save_checkpoint_steps == 0) and self._step > 0:
+            if (
+                (
+                    self._step % self.cfg.save_checkpoint_steps == 0
+                    and self._step < self.cfg.steps / 2
+                )
+                or (
+                    self._step % (2 * self.cfg.save_checkpoint_steps) == 0
+                    and self._step >= self.cfg.steps / 2
+                )
+            ) and self._step > 0:
+
                 self.logger.save_checkpoint(
                     stage=self._step, agent=self.agent, buffer=self.buffer
                 )

@@ -8,7 +8,7 @@ episodic: false
 
 # evaluation
 checkpoint: ???
-eval_episodes: 20
+eval_episodes: 10
 eval_freq: 25000 #50000 
 
 # training
@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 2_000_000 #2_000_000
-exp_name: On_S_C_mt2_push__dynamic
+exp_name: On_S_C_mt2_push__dynamic_no-Q
 data_dir: ???
 # online_single_continual_mt3_no_policy: faucet-hammer-push-2-push-wall
 # online_single_continual_mt3_no_policy: faucet-hammer-push-push-wall-2-push-back
@@ -72,7 +72,7 @@ simnorm_dim: 8
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: false 
+enable_wandb: true
 save_csv: true
 
 # misc
