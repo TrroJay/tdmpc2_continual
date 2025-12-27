@@ -756,7 +756,7 @@ class TDMPC2(torch.nn.Module):
 
     @torch.no_grad()
     def cal_episodes_value(
-        self, obs, action, reward, terminated, task=None
+        self, obs, action, reward, terminated, task=None, mode="basic"
     ) -> torch.Tensor:
         """
         Calculate the value of a trajectory based on prediction error.
@@ -785,25 +785,23 @@ class TDMPC2(torch.nn.Module):
         z = self.model.encode(obs, task)
 
         # Prepare inputs and targets (predict t+1 from t)
-        z_curr = z[:, :-1]
+        z_curr = z[:, :-1]  # [episodes, length-1, latent_dim]
         z_next_target = z[:, 1:]
-        action_curr = action[:, :-1]
-        reward_curr = reward[:, :-1]
+        action_curr = action[:, 1:]  # [episodes, length-1, action_dim]
+        reward_curr = reward[:, 1:]  # [episodes, length-1]
 
         # Flatten for batch processing
         E, L_minus_1, D = z_curr.shape
-        print(f"Episodes: {E}, Length-1: {L_minus_1}, Latent Dim: {D}")
-        z_curr_flat = z_curr.reshape(-1, D)
+        # print(f"Episodes: {E}, Length-1: {L_minus_1}, Latent Dim: {D}")
+        z_curr_flat = z_curr.reshape(-1, D)  # [E*(L-1), latent_dim]
         action_curr_flat = action_curr.reshape(-1, action_curr.shape[-1])
-        print("shape of z", z_curr_flat.shape)
-        print("shape of action", action_curr_flat.shape)
+        # print("shape of z", z_curr_flat.shape)
+        # print("shape of action", action_curr_flat.shape)
 
         task_flat = None
         if task is not None:
             if task.ndim == 2:
-                print("2task shape:", task.shape)
                 task_flat = task[:, :-1]
-                print("2task shape:", task_flat.shape)
                 task_flat = task_flat.reshape(-1)
             elif task.ndim == 1:  # Assuming task per episode
                 task_flat = task.unsqueeze(1).repeat(1, L_minus_1).reshape(-1)
@@ -813,27 +811,46 @@ class TDMPC2(torch.nn.Module):
         print("task shape:", task_flat.shape)
         # Predict
         z_next_pred_flat = self.model.next(z_curr_flat, action_curr_flat, task_flat)
-        print("z shape", z_next_pred_flat.shape)
         reward_pred_flat = self.model.reward(z_curr_flat, action_curr_flat, task_flat)
-        print("predicted reward shape:", reward_pred_flat.shape)
-        print("top 10 reward pred:", reward_pred_flat[:5])
         reward_curr = reward_curr.reshape(-1, 1)
-        print("current reward shape:", reward_curr.shape)
-        reward_loss = math.soft_ce(reward_pred_flat, reward_curr, self.cfg).mean(dim=-1)
+        # print("current reward shape:", reward_curr.shape)
+        # print("top 10 reward curr:", reward_curr[:5])
 
-        z_next_pred = z_next_pred_flat.view(E, L_minus_1, D)
-        # reward_pred = reward_pred_flat.view(E, L_minus_1, self.cfg.num_bins)
+        # Calculate per-sample reward loss
+        # mean(dim=-1) on shape (Batch, 1) is equivalent to squeeze(-1), resulting in (Batch,)
+        reward_loss = math.soft_ce(reward_pred_flat, reward_curr, self.cfg).squeeze(-1)
+        # Reshape back to  to match consistency_loss
+
+        if mode == "basic":
+            reward_loss = reward_loss.view(E, L_minus_1)  # (E, L-1)
+            z_next_pred = z_next_pred_flat.view(E, L_minus_1, D)
+        elif mode == "slice":
+            z_next_pred = z_next_pred_flat
+            z_next_target = z_next_target.reshape(-1, D)
 
         # Calculate MSE
         consistency_loss = F.mse_loss(
             z_next_pred, z_next_target, reduction="none"
-        ).mean(dim=-1)
+        ).mean(
+            dim=-1
+        )  # [E, L-1]
         # reward_loss = F.mse_loss(reward_pred, reward_curr, reduction="none").squeeze(-1)
 
         # Sum over trajectory
-        traj_value = (
-            self.cfg.consistency_coef * consistency_loss
-            + self.cfg.reward_coef * reward_loss
-        ).sum(dim=1)
+        if mode == "basic":
+            traj_value = (
+                self.cfg.consistency_coef
+                * consistency_loss
+                # + self.cfg.reward_coef * reward_loss
+            ).sum(
+                dim=1
+            )  # [E,L-1] -> [E]
+        else:
+            traj_value = (
+                self.cfg.consistency_coef
+                * consistency_loss
+                # + self.cfg.reward_coef * reward_loss
+            )
+        print(traj_value.shape)
 
         return traj_value.cpu()

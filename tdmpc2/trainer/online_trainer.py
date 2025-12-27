@@ -125,7 +125,7 @@ class OnlineTrainer(Trainer):
                     # add tds to replay buffer
                     self._ep_idx = self.buffer.add(torch.cat(self._tds))
 
-                obs = self.env.reset()
+                obs = self.env.reset() # add a state with only obs
                 self._tds = [self.to_td(obs)]
 
             # Collect experience
