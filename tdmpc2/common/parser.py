@@ -85,6 +85,8 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
 
     if cfg.online_single_continual:
         cfg.multitask = True
+    elif cfg.online_virtual_learning:
+        cfg.multitask = True
 
     # task embeddings dimension
     if cfg.multitask:
@@ -98,7 +100,8 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
 
     if cfg.use_global_buffer:
         cfg.tasks = cfg.global_buffer_tasks
-        cfg.tasks.append(TASK_SET.get(cfg.task, cfg.task))
+        if not cfg.online_virtual_learning:
+            cfg.tasks.append(TASK_SET.get(cfg.task, cfg.task))
     else:
         cfg.tasks = TASK_SET.get(cfg.task, [cfg.task])
 

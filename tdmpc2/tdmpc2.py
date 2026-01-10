@@ -237,7 +237,7 @@ class TDMPC2(torch.nn.Module):
         print(f"Successfully loaded weights from {fp} with task embedding adaptation.")
 
     @torch.no_grad()
-    def act(self, obs, t0=False, eval_mode=False, task=None):
+    def act(self, obs, t0=False, eval_mode=False, task=None, mode="online"):
         """
         Select an action by planning in the latent space of the world model.
 
@@ -250,17 +250,72 @@ class TDMPC2(torch.nn.Module):
         Returns:
                 torch.Tensor: Action to take in the environment.
         """
-        obs = obs.to(self.device, non_blocking=True).unsqueeze(0)
-        if task is not None:
-            task = torch.tensor([task], device=self.device)
-        # In online training, we use MPC for action selection
-        if self.cfg.mpc:
-            return self.plan(obs, t0=t0, eval_mode=eval_mode, task=task).cpu()
+        if mode == "online":
+            obs = obs.to(self.device, non_blocking=True).unsqueeze(0)
+            if task is not None:
+                task = torch.tensor([task], device=self.device)
+            # In online training, we use MPC for action selection
+            if self.cfg.mpc:
+                return self.plan(obs, t0=t0, eval_mode=eval_mode, task=task).cpu()
+            z = self.model.encode(obs, task)
+            action, info = self.model.pi(z, task)
+            if eval_mode:
+                action = info["mean"]
+            return action[0].cpu()
+        elif mode == "virtual":
+            obs = obs.to(self.device, non_blocking=True).unsqueeze(0)
+            # print("obs shape in virtual mode:", obs.shape)
+            if task is not None:
+                task = torch.tensor([task], device=self.device)
+            if self.cfg.mpc:
+                return self.plan(
+                    obs,
+                    t0=t0,
+                    eval_mode=eval_mode,
+                    task=task,
+                    mode="virtual",
+                ).cpu()
+            assert False, "Not implemented yet for virtual mode without MPC."
+
+    @torch.no_grad()
+    def step(self, z, action, task=None):
+        """
+
+        Args:
+                obs (torch.Tensor): Observation from the environment.
+                task (int): Task index (only used for multi-task experiments).
+        Returns:
+                torch.Tensor: Next latent state after taking action.
+        """
+        z = z.unsqueeze(0).to(self.device, non_blocking=True)
+        action = action.unsqueeze(0).to(self.device, non_blocking=True)
+        if task is not None and isinstance(task, torch.Tensor):
+            task = task.to(self.device, non_blocking=True)
+        z, reward, done, info = self.model.step(
+            z,
+            action,
+            task,
+        )
+        z = z.squeeze(0)
+        reward = reward.squeeze(0)
+        return z, reward, done, info
+
+    def init_state(self, obs, task=None):
+        """
+        Initialize latent state from observation.
+
+        Args:
+                obs (torch.Tensor): Observation from the environment.
+                task (int): Task index (only used for multi-task experiments).
+        Returns:
+                torch.Tensor: Latent state.
+        """
+        # print(obs.shape)
+        obs = obs.unsqueeze(0).to(self.device, non_blocking=True)
         z = self.model.encode(obs, task)
-        action, info = self.model.pi(z, task)
-        if eval_mode:
-            action = info["mean"]
-        return action[0].cpu()
+        z = z.squeeze(0)
+        # print("z.shape", z.shape)
+        return z
 
     @torch.no_grad()
     def _estimate_value(self, z, actions, task):
@@ -290,7 +345,7 @@ class TDMPC2(torch.nn.Module):
         )
 
     @torch.no_grad()
-    def _plan(self, obs, t0=False, eval_mode=False, task=None):
+    def _plan(self, obs, t0=False, eval_mode=False, task=None, mode="online"):
         """
         Plan a sequence of actions using the learned world model.
 
@@ -304,7 +359,11 @@ class TDMPC2(torch.nn.Module):
                 torch.Tensor: Action to take in the environment.
         """
         # Sample policy trajectories
-        z = self.model.encode(obs, task)  # encode observation to latent state
+        if mode == "online":
+            z = self.model.encode(obs, task)  # encode observation to latent state
+        elif mode == "virtual":
+            z = obs  # in virtual mode, obs is already latent state
+            # print("Virtual mode planning with z shape:", z.shape)
         if self.cfg.num_pi_trajs > 0:
             pi_actions = torch.empty(
                 self.cfg.horizon,
@@ -315,6 +374,7 @@ class TDMPC2(torch.nn.Module):
             _z = z.repeat(self.cfg.num_pi_trajs, 1)
             # use only pi and dynamics to sample actions
             for t in range(self.cfg.horizon - 1):
+                # print("_z.shape", _z.shape)
                 pi_actions[t], _ = self.model.pi(_z, task)
                 _z = self.model.next(_z, pi_actions[t], task)
             pi_actions[-1], _ = self.model.pi(_z, task)
@@ -734,6 +794,153 @@ class TDMPC2(torch.nn.Module):
 
         return info.detach().mean()
 
+    def _virtual_update(self, obs_z, action, reward, terminated, task=None):
+        # obs: [horizon+1, batch_size, obs_dim]
+        # Compute targets
+        with torch.no_grad():
+            # encode next observations (obs[1:])
+            if obs_z.shape[-1] == self.cfg.latent_dim:
+                next_z = obs_z[1:]
+            else:
+                next_z = self.model.encode(obs_z[1:], task)
+            # compute td targets from 5 Q values
+            td_targets = self._td_target(next_z, reward, terminated, task)
+
+        # Prepare for update
+        self.model.train()
+
+        # Freeze parameters except Pi and Q
+        frozen_modules = [
+            self.model._encoder,
+            self.model._dynamics,
+            self.model._reward,
+        ]
+        if self.cfg.episodic:
+            frozen_modules.append(self.model._termination)
+        if self.cfg.multitask:
+            frozen_modules.append(self.model._task_emb)
+
+        for module in frozen_modules:
+            for param in module.parameters():
+                param.requires_grad = False
+
+        try:
+            with autocast(device_type=self.device.type):
+                # Latent rollout (no grad for dynamics)
+                with torch.no_grad():
+                    zs = torch.empty(
+                        self.cfg.horizon + 1,
+                        self.cfg.batch_size,
+                        self.cfg.latent_dim,
+                        device=self.device,
+                    )
+                    if obs_z.shape[-1] == self.cfg.latent_dim:
+                        z = obs_z[0]
+                    else:
+                        z = self.model.encode(obs_z[0], task)
+                    zs[0] = z
+                    consistency_loss = 0
+                    for t, (_action, _next_z) in enumerate(
+                        zip(action.unbind(0), next_z.unbind(0))
+                    ):
+                        z = self.model.next(z, _action, task)
+                        consistency_loss = (
+                            consistency_loss + F.mse_loss(z, _next_z) * self.cfg.rho**t
+                        )
+                        zs[t + 1] = z
+
+                _zs = zs[:-1]
+
+                # Q-function update
+                qs = self.model.Q(_zs, action, task, return_type="all")
+
+                # Compute other losses for monitoring (no grad)
+                with torch.no_grad():
+                    reward_preds = self.model.reward(_zs, action, task)
+                    if self.cfg.episodic:
+                        termination_pred = self.model.termination(
+                            zs[1:], task, unnormalized=True
+                        )
+
+                value_loss = 0
+                reward_loss = 0
+                for t, (
+                    rew_pred_unbind,
+                    rew_unbind,
+                    td_targets_unbind,
+                    qs_unbind,
+                ) in enumerate(
+                    zip(
+                        reward_preds.unbind(0),
+                        reward.unbind(0),
+                        td_targets.unbind(0),
+                        qs.unbind(1),
+                    )
+                ):
+                    reward_loss = (
+                        reward_loss
+                        + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean()
+                        * self.cfg.rho**t
+                    )
+                    for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
+                        value_loss = (
+                            value_loss
+                            + math.soft_ce(
+                                qs_unbind_unbind, td_targets_unbind, self.cfg
+                            ).mean()
+                            * self.cfg.rho**t
+                        )
+
+                consistency_loss = consistency_loss / self.cfg.horizon
+                reward_loss = reward_loss / self.cfg.horizon
+                if self.cfg.episodic:
+                    termination_loss = F.binary_cross_entropy_with_logits(
+                        termination_pred, terminated
+                    )
+                else:
+                    termination_loss = 0.0
+
+                value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
+                total_loss = self.cfg.value_coef * value_loss
+
+            # Update Q
+            self.scaler.scale(total_loss).backward()
+            self.scaler.unscale_(self.optim)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                self.model.parameters(), self.cfg.grad_clip_norm
+            )
+            self.scaler.step(self.optim)
+            self.scaler.update()
+            self.optim.zero_grad(set_to_none=True)
+
+            # Update Policy
+            pi_info = self.update_pi(zs.detach(), task)
+
+            # Update target Q-functions
+            self.model.soft_update_target_Q()
+
+        finally:
+            # Unfreeze
+            for module in frozen_modules:
+                for param in module.parameters():
+                    param.requires_grad = True
+
+        # Return training statistics
+        self.model.eval()
+        info = TensorDict(
+            {
+                "consistency_loss": consistency_loss,
+                "reward_loss": reward_loss,
+                "value_loss": value_loss,
+                "termination_loss": termination_loss,
+                "total_loss": total_loss,
+                "grad_norm": grad_norm,
+            }
+        )
+        info.update(pi_info)
+
+        return info.detach().mean()
+
     def update(self, buffer, mode="basic"):
         """
         Main update function. Corresponds to one iteration of model learning.
@@ -753,6 +960,68 @@ class TDMPC2(torch.nn.Module):
             return self._update(obs, action, reward, terminated, **kwargs)
         elif mode == "dynamic_maintain":
             return self._update_dynamic(obs, action, reward, terminated, **kwargs)
+
+    def virtual_update(self, buffer, buffer_synthetic=None):
+        """
+        Virtual update function for dynamics maintenance.
+
+        Args:
+                buffer (common.buffer.Buffer): Replay buffer (synthetic data).
+                global_buffer (common.buffer.Buffer): Global replay buffer (real data).
+        Returns:
+                dict: Dictionary of training statistics.
+        """
+        if buffer_synthetic is None:
+            obs, action, reward, terminated, task = buffer.sample()
+        else:
+            # Sample from both buffers
+            batch_size = self.cfg.batch_size
+            n_real = int(0.2 * batch_size)
+            n_syn = batch_size - n_real
+
+            # Real data (needs encoding)
+            obs_real, act_real, rew_real, term_real, task_real = buffer.sample()
+
+            obs_real = obs_real[:, :n_real]
+            act_real = act_real[:, :n_real]
+            rew_real = rew_real[:, :n_real]
+            term_real = term_real[:, :n_real]
+            if task_real is not None:
+                task_real = task_real[:n_real]
+            # print("obs_real shape:", obs_real.shape)
+            # print("task_real shape:", task_real.shape)
+
+            # Synthetic data (already latent)
+            obs_syn, act_syn, rew_syn, term_syn, task_syn = buffer_synthetic.sample()
+            obs_syn = obs_syn[:, :n_syn]
+            act_syn = act_syn[:, :n_syn]
+            rew_syn = rew_syn[:, :n_syn]
+            term_syn = term_syn[:, :n_syn]
+            if task_syn is not None:
+                task_syn = task_syn[:n_syn]
+            # print("obs_syn shape:", obs_syn.shape)
+            # print("task_syn shape:", task_syn.shape)
+
+            # Encode real observations
+            with torch.no_grad():
+                obs_real = obs_real.squeeze(0)
+                z_real = self.model.encode(obs_real, task_real)
+
+            # Concatenate
+            obs = torch.cat([z_real, obs_syn], dim=1)
+            action = torch.cat([act_real, act_syn], dim=1)
+            reward = torch.cat([rew_real, rew_syn], dim=1)
+            terminated = torch.cat([term_real, term_syn], dim=1)
+
+            if task_real is not None and task_syn is not None:
+                task = torch.cat([task_real, task_syn], dim=0)
+            else:
+                task = None
+
+        kwargs = {}
+        if task is not None:
+            kwargs["task"] = task
+        return self._virtual_update(obs, action, reward, terminated, **kwargs)
 
     @torch.no_grad()
     def cal_episodes_value(

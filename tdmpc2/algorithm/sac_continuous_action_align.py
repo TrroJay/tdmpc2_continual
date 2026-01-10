@@ -32,6 +32,7 @@ class Args:
     """the wandb's project name"""
     wandb_entity: str = "trrojay-nju"
     """the entity (team) of wandb's project"""
+    wandb_group: str = "SAC_baseline_seed1"
     capture_video: bool = False
     """whether to capture videos of the agent performances (check out `videos` folder)"""
 
@@ -163,7 +164,9 @@ class MetaWorldAdapter(gym.Wrapper):
         self.env._freeze_rand_vec = False
         self._seed = seed
 
-    def reset(self, **kwargs):
+    def reset(self, seed=None, **kwargs):
+        if seed is not None:
+            self._seed = seed
         self.env.seed(self._seed)
         obs = self.env.reset()
         if isinstance(obs, tuple):
@@ -191,6 +194,7 @@ class MetaWorldAdapter(gym.Wrapper):
                 break
 
         obs = obs.astype(np.float32)
+
         return obs, reward, done, False, info
 
 
@@ -233,6 +237,7 @@ if __name__ == "__main__":
             name=run_name,
             monitor_gym=True,
             save_code=True,
+            group=args.wandb_group,
         )
     writer = SummaryWriter(f"runs/{run_name}")
     writer.add_text(
@@ -257,6 +262,8 @@ if __name__ == "__main__":
             for i in range(args.num_envs)
         ]
     )
+    eval_env = make_env(args.env_id, args.seed + 1000, 0, False, run_name)()
+
     assert isinstance(
         envs.single_action_space, gym.spaces.Box
     ), "only continuous action space is supported"
@@ -304,6 +311,47 @@ if __name__ == "__main__":
     # TRY NOT TO MODIFY: start the game
     obs, _ = envs.reset(seed=args.seed)
     for global_step in range(args.total_timesteps):
+        if global_step % 10000 == 0:
+            actor.eval()
+            eval_episodic_returns = []
+            eval_successes = []
+            for eval_idx in range(20):
+                eval_obs, _ = eval_env.reset(seed=args.seed + 1000 + eval_idx)
+                eval_done = False
+                eval_episodic_return = 0
+                eval_success = 0
+                while not eval_done:
+                    with torch.no_grad():
+                        _, _, eval_action = actor.get_action(
+                            torch.Tensor(eval_obs).unsqueeze(0).to(device)
+                        )
+                    eval_action = eval_action.cpu().numpy()[0]
+                    (
+                        eval_next_obs,
+                        eval_reward,
+                        eval_terminated,
+                        eval_truncated,
+                        eval_info,
+                    ) = eval_env.step(eval_action)
+                    eval_episodic_return += eval_reward
+                    if "success" in eval_info:
+                        eval_success = max(eval_success, eval_info["success"])
+                    eval_done = eval_terminated or eval_truncated
+                    eval_obs = eval_next_obs
+                eval_episodic_returns.append(eval_episodic_return)
+                eval_successes.append(eval_success)
+
+            writer.add_scalar(
+                "eval/episodic_return", np.mean(eval_episodic_returns), global_step
+            )
+            writer.add_scalar(
+                "eval/episode_success", np.mean(eval_successes), global_step
+            )
+            print(
+                f"Eval at step {global_step}: return={np.mean(eval_episodic_returns):.2f}, success={np.mean(eval_successes):.2f}"
+            )
+            actor.train()
+
         # ALGO LOGIC: put action logic here
         if global_step < args.learning_starts:
             actions = np.array(

@@ -284,70 +284,70 @@ class OnlineSingleContinualTrainer(Trainer):
                 list_td_seq = []
                 selected_num = 1000
                 original_td_seq = td_seq[:selected_num]
-                # td_seq = td_seq[:1000]
-                # td_seq, indices = self.select_best_episodes(td_seq, num_episodes=250)
-                import matplotlib.pyplot as plt
+                td_seq = td_seq[:1000]
+                td_seq, indices = self.select_best_episodes(td_seq, num_episodes=250)
+                # import matplotlib.pyplot as plt
 
-                nums = [100, 150, 200, 250, 500, 750]
-                nums = [100 * n for n in nums]
-                fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-                axes = axes.flatten()
+                # nums = [100, 150, 200, 250, 500, 750]
+                # nums = [100 * n for n in nums]
+                # fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+                # axes = axes.flatten()
 
-                for index, num in enumerate(nums):
-                    _td_seq = original_td_seq.clone()
-                    # td_seq = td_seq[:250]
-                    # td_seq = self.select_best_episodes(
-                    #     td_seq, num_episodes=self.cfg.selected_episodes_nums[task_index]
-                    # )
-                    td_seq, indices = self.select_best_episodes(
-                        _td_seq, num_episodes=num, mode="slice"
-                    )
-                    current_indices = indices.tolist()
-                    list_td_seq.append(current_indices)
+                # for index, num in enumerate(nums):
+                #     _td_seq = original_td_seq.clone()
+                #     # td_seq = td_seq[:250]
+                #     # td_seq = self.select_best_episodes(
+                #     #     td_seq, num_episodes=self.cfg.selected_episodes_nums[task_index]
+                #     # )
+                #     td_seq, indices = self.select_best_episodes(
+                #         _td_seq, num_episodes=num, mode="slice"
+                #     )
+                #     current_indices = indices.tolist()
+                #     list_td_seq.append(current_indices)
 
-                    # Calculate counts and ratios for thresholds
-                    thresholds = [50, 100, 250, 500]
-                    print(f"Stats for num_episodes={num}:")
-                    for thresh in thresholds:
-                        count = sum(1 for x in current_indices if x < thresh)
-                        ratio = (
-                            count / len(current_indices)
-                            if len(current_indices) > 0
-                            else 0
-                        )
-                        print(f"  < {thresh}: count={count}, ratio={ratio:.4f}")
+                #     # Calculate counts and ratios for thresholds
+                #     thresholds = [50, 100, 250, 500]
+                #     print(f"Stats for num_episodes={num}:")
+                #     for thresh in thresholds:
+                #         count = sum(1 for x in current_indices if x < thresh)
+                #         ratio = (
+                #             count / len(current_indices)
+                #             if len(current_indices) > 0
+                #             else 0
+                #         )
+                #         print(f"  < {thresh}: count={count}, ratio={ratio:.4f}")
 
-                    print(f"Indices list: {current_indices}")
+                #     print(f"Indices list: {current_indices}")
 
-                    # Plotting
-                    ax = axes[index]
-                    ax.hist(
-                        current_indices,
-                        bins=range(0, 100 * (selected_num + 1), 100),
-                        alpha=0.7,
-                        color="blue",
-                        edgecolor="black",
-                    )
-                    ax.set_title(f"Num Episodes: {num}")
-                    ax.set_xlabel("Episode Index")
-                    ax.set_ylabel("Frequency")
-                    ax.set_xlim(0, 100 * (selected_num + 1))
+                #     # Plotting
+                #     ax = axes[index]
+                #     ax.hist(
+                #         current_indices,
+                #         bins=range(0, 100 * (selected_num + 1), 100),
+                #         alpha=0.7,
+                #         color="blue",
+                #         edgecolor="black",
+                #     )
+                #     ax.set_title(f"Num Episodes: {num}")
+                #     ax.set_xlabel("Episode Index")
+                #     ax.set_ylabel("Frequency")
+                #     ax.set_xlim(0, 100 * (selected_num + 1))
 
-                plt.tight_layout()
-                plot_filename = f"indices_distribution_{task_name}.png"
-                plt.savefig(plot_filename)
-                plt.close()
-                print(f"Saved distribution plot to {plot_filename}")
+                # plt.tight_layout()
+                # plot_filename = f"indices_distribution_{task_name}.png"
+                # plt.savefig(plot_filename)
+                # plt.close()
+                # print(f"Saved distribution plot to {plot_filename}")
 
-                # Calculate intersection of indices across all num_episodes settings
-                if list_td_seq:
-                    common_indices = set(list_td_seq[0])
-                    for indices in list_td_seq[1:]:
-                        common_indices.intersection_update(indices)
-                    print(
-                        f"Common indices across all settings: {sorted(list(common_indices))}"
-                    )
-                    print(f"Number of common indices: {len(common_indices)}")
+                # # Calculate intersection of indices across all num_episodes settings
+                # if list_td_seq:
+                #     common_indices = set(list_td_seq[0])
+                #     for indices in list_td_seq[1:]:
+                #         common_indices.intersection_update(indices)
+                #     print(
+                #         f"Common indices across all settings: {sorted(list(common_indices))}"
+                #     )
+                #     print(f"Number of common indices: {len(common_indices)}")
 
         return td_seq, metadata
 
@@ -420,37 +420,37 @@ class OnlineSingleContinualTrainer(Trainer):
                 )
 
                 torch.cuda.empty_cache()
-                # E, L = td_seq.shape[:2]
+                E, L = td_seq.shape[:2]
 
-                # if mode == "single":
-                #     if task_index == 0:
-                #         # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
-                #         _cfg = deepcopy(self.cfg)
-                #         _cfg.episode_length = L
-                #         _cfg.buffer_size = max(
-                #             _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
-                #         )
-                #         print("Initializing buffer with capacity:", _cfg.buffer_size)
-                #         self.buffer = Buffer(_cfg)
-                #     else:
-                #         if getattr(self.buffer.cfg, "episode_length", None) != L:
-                #             self.buffer.cfg.episode_length = L
-                #     self.buffer.load(td_seq)
+                if mode == "single":
+                    if task_index == 0:
+                        # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
+                        _cfg = deepcopy(self.cfg)
+                        _cfg.episode_length = L
+                        _cfg.buffer_size = max(
+                            _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
+                        )
+                        print("Initializing buffer with capacity:", _cfg.buffer_size)
+                        self.buffer = Buffer(_cfg)
+                    else:
+                        if getattr(self.buffer.cfg, "episode_length", None) != L:
+                            self.buffer.cfg.episode_length = L
+                    self.buffer.load(td_seq)
 
-                # elif mode == "global":
-                #     if task_index == 0:
-                #         _cfg = deepcopy(self.cfg)
-                #         _cfg.episode_length = L
-                #         _cfg.buffer_size = self.cfg.global_buffer_size
-                #         print("Initializing buffer with capacity:", _cfg.buffer_size)
-                #         self.buffer_global = Buffer(_cfg)
-                #     else:
-                #         if getattr(self.buffer_global.cfg, "episode_length", None) != L:
-                #             self.buffer_global.cfg.episode_length = L
-                #     self.buffer_global.load(td_seq)
+                elif mode == "global":
+                    if task_index == 0:
+                        _cfg = deepcopy(self.cfg)
+                        _cfg.episode_length = L
+                        _cfg.buffer_size = self.cfg.global_buffer_size
+                        print("Initializing buffer with capacity:", _cfg.buffer_size)
+                        self.buffer_global = Buffer(_cfg)
+                    else:
+                        if getattr(self.buffer_global.cfg, "episode_length", None) != L:
+                            self.buffer_global.cfg.episode_length = L
+                    self.buffer_global.load(td_seq)
 
-                # print(f"Loaded sequences: episodes={E}, length={L}")
-        assert False, "Stop here for debug."
+                print(f"Loaded sequences: episodes={E}, length={L}")
+        # assert False, "Stop here for debug."
 
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""

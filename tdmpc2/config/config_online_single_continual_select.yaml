@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 2_000_000 #2_000_000
-exp_name: On_S_C_mt2_push-wall__dynamic_no-Q_select_test
+exp_name: On_S_C_mt2_push-wall__dynamic_no-Q_select_7.2
 data_dir: ???
 # online_single_continual_mt3_no_policy: faucet-hammer-push-2-push-wall
 # online_single_continual_mt3_no_policy: faucet-hammer-push-push-wall-2-push-back

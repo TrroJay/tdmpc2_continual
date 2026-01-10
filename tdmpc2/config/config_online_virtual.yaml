@@ -27,7 +27,7 @@ discount_denom: 5
 discount_min: 0.95
 discount_max: 0.995
 buffer_size: 2_000_000 #2_000_000
-exp_name: On_V_S_C_mt2_push-wall__dynamic_no-Q_select_test
+exp_name: On_V_S_C_four-tasks_9
 data_dir: ???
 # online_single_continual_mt3_no_policy: faucet-hammer-push-2-push-wall
 # online_single_continual_mt3_no_policy: faucet-hammer-push-push-wall-2-push-back
@@ -72,7 +72,7 @@ simnorm_dim: 8
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
 wandb_silent: false
-enable_wandb: false
+enable_wandb: true
 save_csv: true
 
 # misc
@@ -104,19 +104,25 @@ resume: false
 continual_world: false
 
 # single continual learning
-online_single_continual: true # multitask: true, continual_world: false
+online_single_continual: false # multitask: true, continual_world: false
 with_agent: true
-agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push/1/On_S_C_mt2_push__dynamic_no-Q/checkpoints/stage_200000/agent_200000.pt"
+agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push-wall/1/On_S_C_mt2_push-wall__dynamic_no-Q_select_6/checkpoints/stage_200000/agent_200000.pt"
 use_global_buffer: true
-global_buffer_tasks: ["mw-faucet-close","mw-hammer","mw-push"] #note load according to index
-global_buffer_len: ["1000000","1000000","1000000"]
-global_buffer_size: 2000000
+# global_buffer_tasks: ["mw-faucet-close","mw-hammer","mw-push","mw-push-wall"] #note load according to index
+# global_buffer_len: ["1000000","1000000","1000000","1000000"]
+global_buffer_tasks: ["mw-push-wall"] #note load according to index
+global_buffer_len: ["1000000"]
+global_buffer_size: 2_000_000
 use_dynamic_maintain: true
 
 use_value_selection: true
 selected_episodes_nums: [2000,2000,2000]
-old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mt2-hammer-faucet/1/mt2-hammer-faucet/models/final.pt"
+old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push/1/On_S_C_mt2_push__dynamic_no-Q/checkpoints/stage_200000/agent_200000.pt"
 # todo: set episodes number for each task in the global buffer
+
+# virtual learning
+online_virtual_learning: true
+synthetic_buffer_size: 1_000_000
 
 # optimal flow
 use_frame_flow: false

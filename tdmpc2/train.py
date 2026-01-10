@@ -21,6 +21,7 @@ from trainer.offline_trainer import OfflineTrainer
 from trainer.online_trainer import OnlineTrainer
 from trainer.offline_continual_trainer import OfflineContinualTrainer
 from trainer.online_single_continual_trainer import OnlineSingleContinualTrainer
+from trainer.online_virtual_trainer import OnlineVirtualTrainer
 from common.logger import Logger
 
 torch.backends.cudnn.benchmark = True
@@ -58,6 +59,9 @@ def train(cfg: dict):
     if cfg.get("online_single_continual", False):
         trainer_cls = OnlineSingleContinualTrainer
         print("Online Single Continual Training")
+    elif cfg.get("online_virtual_learning", False):
+        trainer_cls = OnlineVirtualTrainer
+        print("Online Virtual Learning Training")
     elif cfg.continual_world:
         trainer_cls = OfflineContinualTrainer
         print("Continual World Training")

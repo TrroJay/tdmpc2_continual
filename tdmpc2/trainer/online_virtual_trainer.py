@@ -14,7 +14,7 @@ from trainer.base import Trainer
 from envs import make_env
 
 
-class OnlineSingleContinualTrainer(Trainer):
+class OnlineVirtualTrainer(Trainer):
     """Trainer class for multi-task offline TD-MPC2 training."""
 
     def __init__(self, *args, **kwargs):
@@ -42,20 +42,6 @@ class OnlineSingleContinualTrainer(Trainer):
             ), f"Checkpoint {self.cfg.old_agent_path} not found! Must be a valid filepath."
             self.old_agent = deepcopy(self.agent)
             self.old_agent.load_adapted_net(self.cfg.old_agent_path)
-
-        # create eval env for each task
-        # self.eval_env = None
-        # if self.cfg.use_global_buffer:
-        #     _cfg=deepcopy(self.cfg)
-        #     _cfg.tasks = self.cfg.global_buffer_tasks
-        #     _cfg.task = "single_continual_eval"
-        #     if _cfg.get("multitask", False):
-        #         if not _cfg.multitask:
-        #             print("Changeing multitask to True for eval envs.")
-        #         _cfg.multitask = True
-        #     self.eval_env = make_env(
-        #         _cfg,
-        #     )
 
     def common_metrics(self):
         """Return a dictionary of current metrics."""
@@ -100,9 +86,6 @@ class OnlineSingleContinualTrainer(Trainer):
                     ),
                 }
             )
-            # for i, (rew, suc) in enumerate(zip(ep_rewards, ep_successes)):
-            #     results[f"episode_reward_all+{self.cfg.tasks[t_idx]}/ep{i}"] = rew
-            #     results[f"episode_success_all+{self.cfg.tasks[t_idx]}/ep{i}"] = suc
 
         return results
 
@@ -281,176 +264,151 @@ class OnlineSingleContinualTrainer(Trainer):
                 td_seq["task"] = torch.full_like(td_seq["task"], task_index)
                 print(f"task {task_name} set to {task_index} for global buffer.")
                 print(f"Using only first {2000} episodes for global buffer.")
-                list_td_seq = []
-                selected_num = 1000
-                original_td_seq = td_seq[:selected_num]
-                # td_seq = td_seq[:1000]
-                # td_seq, indices = self.select_best_episodes(td_seq, num_episodes=250)
-                import matplotlib.pyplot as plt
+                selected_num = 1000  # todo: test 1000
+                td_seq = td_seq[:selected_num]
+                td_seq, indices = self.select_best_episodes(td_seq, num_episodes=250)
+                # import matplotlib.pyplot as plt
+                # list_td_seq = []
+                # original_td_seq = td_seq[:selected_num]
 
-                nums = [100, 150, 200, 250, 500, 750]
-                nums = [100 * n for n in nums]
-                fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-                axes = axes.flatten()
+                # nums = [100, 150, 200, 250, 500, 750]
+                # nums = [100 * n for n in nums]
+                # fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+                # axes = axes.flatten()
 
-                for index, num in enumerate(nums):
-                    _td_seq = original_td_seq.clone()
-                    # td_seq = td_seq[:250]
-                    # td_seq = self.select_best_episodes(
-                    #     td_seq, num_episodes=self.cfg.selected_episodes_nums[task_index]
-                    # )
-                    td_seq, indices = self.select_best_episodes(
-                        _td_seq, num_episodes=num, mode="slice"
-                    )
-                    current_indices = indices.tolist()
-                    list_td_seq.append(current_indices)
+                # for index, num in enumerate(nums):
+                #     _td_seq = original_td_seq.clone()
+                #     # td_seq = td_seq[:250]
+                #     # td_seq = self.select_best_episodes(
+                #     #     td_seq, num_episodes=self.cfg.selected_episodes_nums[task_index]
+                #     # )
+                #     td_seq, indices = self.select_best_episodes(
+                #         _td_seq, num_episodes=num, mode="basic"
+                #     )
+                #     current_indices = indices.tolist()
+                #     list_td_seq.append(current_indices)
 
-                    # Calculate counts and ratios for thresholds
-                    thresholds = [50, 100, 250, 500]
-                    print(f"Stats for num_episodes={num}:")
-                    for thresh in thresholds:
-                        count = sum(1 for x in current_indices if x < thresh)
-                        ratio = (
-                            count / len(current_indices)
-                            if len(current_indices) > 0
-                            else 0
-                        )
-                        print(f"  < {thresh}: count={count}, ratio={ratio:.4f}")
+                #     # Calculate counts and ratios for thresholds
+                #     thresholds = [50, 100, 250, 500]
+                #     print(f"Stats for num_episodes={num}:")
+                #     for thresh in thresholds:
+                #         count = sum(1 for x in current_indices if x < thresh)
+                #         ratio = (
+                #             count / len(current_indices)
+                #             if len(current_indices) > 0
+                #             else 0
+                #         )
+                #         print(f"  < {thresh}: count={count}, ratio={ratio:.4f}")
 
-                    print(f"Indices list: {current_indices}")
+                #     print(f"Indices list: {current_indices}")
 
-                    # Plotting
-                    ax = axes[index]
-                    ax.hist(
-                        current_indices,
-                        bins=range(0, 100 * (selected_num + 1), 100),
-                        alpha=0.7,
-                        color="blue",
-                        edgecolor="black",
-                    )
-                    ax.set_title(f"Num Episodes: {num}")
-                    ax.set_xlabel("Episode Index")
-                    ax.set_ylabel("Frequency")
-                    ax.set_xlim(0, 100 * (selected_num + 1))
+                #     # Plotting
+                #     ax = axes[index]
+                #     ax.hist(
+                #         current_indices,
+                #         bins=range(0, 100 * (selected_num + 1), 100),
+                #         alpha=0.7,
+                #         color="blue",
+                #         edgecolor="black",
+                #     )
+                #     ax.set_title(f"Num Episodes: {num}")
+                #     ax.set_xlabel("Episode Index")
+                #     ax.set_ylabel("Frequency")
+                #     ax.set_xlim(0, 100 * (selected_num + 1))
 
-                plt.tight_layout()
-                plot_filename = f"indices_distribution_{task_name}.png"
-                plt.savefig(plot_filename)
-                plt.close()
-                print(f"Saved distribution plot to {plot_filename}")
+                # plt.tight_layout()
+                # plot_filename = f"indices_distribution_{task_name}.png"
+                # plt.savefig(plot_filename)
+                # plt.close()
+                # print(f"Saved distribution plot to {plot_filename}")
 
-                # Calculate intersection of indices across all num_episodes settings
-                if list_td_seq:
-                    common_indices = set(list_td_seq[0])
-                    for indices in list_td_seq[1:]:
-                        common_indices.intersection_update(indices)
-                    print(
-                        f"Common indices across all settings: {sorted(list(common_indices))}"
-                    )
-                    print(f"Number of common indices: {len(common_indices)}")
+                # # Calculate intersection of indices across all num_episodes settings
+                # if list_td_seq:
+                #     common_indices = set(list_td_seq[0])
+                #     for indices in list_td_seq[1:]:
+                #         common_indices.intersection_update(indices)
+                #     print(
+                #         f"Common indices across all settings: {sorted(list(common_indices))}"
+                #     )
+                #     print(f"Number of common indices: {len(common_indices)}")
 
         return td_seq, metadata
 
     def _load_dataset(self, mode="single"):  # mode: single or global
         """Load dataset for offline training."""
-        if self.cfg.task in {"mt30", "mt80"}:
 
-            fp = Path(os.path.join(self.cfg.data_dir, "*.pt"))
-            fps = sorted(glob(str(fp)))
-            assert len(fps) > 0, f"No data found at {fp}"
-            print(f"Found {len(fps)} files in {fp}")
-            if len(fps) < (20 if self.cfg.task == "mt80" else 4):
-                print(
-                    f"WARNING: expected 20 files for mt80 task set, 4 files for mt30 task set, found {len(fps)} files."
-                )
-
-            # Create buffer for sampling
+        if mode == "single":
+            load_tasks_names = self.cfg.tasks
+            track_size = [self.cfg.buffer_size]
+            if self.cfg.task == "mt2-hammer-faucet":
+                buffer_scale = 2
+            elif self.cfg.task == "mt5":
+                buffer_scale = 5
+            else:
+                buffer_scale = 1
+        elif mode == "global":
+            load_tasks_names = self.cfg.global_buffer_tasks
+            track_size = self.cfg.global_buffer_len
+            buffer_scale = 1
+        elif mode == "synthetic":
             _cfg = deepcopy(self.cfg)
-            _cfg.episode_length = 101 if self.cfg.task == "mt80" else 501
-            _cfg.buffer_size = 550_450_000 if self.cfg.task == "mt80" else 345_690_000
-            _cfg.steps = _cfg.buffer_size
-            self.buffer = Buffer(_cfg)
-            for fp in tqdm(fps, desc="Loading data"):
-                td = torch.load(fp, weights_only=False)
-                assert td.shape[1] == _cfg.episode_length, (
-                    f"Expected episode length {td.shape[1]} to match config episode length {_cfg.episode_length}, "
-                    f"please double-check your config."
-                )
-                self.buffer.load(td)
-            expected_episodes = _cfg.buffer_size // _cfg.episode_length
-            if self.buffer.num_eps != expected_episodes:
-                print(
-                    f"WARNING: buffer has {self.buffer.num_eps} episodes, expected {expected_episodes} episodes for {self.cfg.task} task set."
-                )
-        else:
+            _cfg.episode_length = 101
+            _cfg.buffer_size = getattr(self.cfg, "synthetic_buffer_size", None)
+            print("Initializing buffer with capacity:", _cfg.buffer_size)
+            self.buffer_synthetic = Buffer(_cfg)
+            return
+
+        for task_index, task in enumerate(load_tasks_names):
+
+            print(f"Starting loading task {task_index} ({task})")
+
+            # Normalize task name: strip trailing 'v3' if present, ensure 'mw-' prefix
+            task_name = task
+            if task_name.endswith("v3"):
+                task_name = task_name[:-3]
+            if not task_name.startswith("mw-"):
+                task_name = "mw-" + task_name
+
+            # todo: edit _load_single_dataset
+            td_seq, metadata = self._load_single_dataset(
+                task_name,
+                task_index,
+                track_size=(track_size[task_index] if track_size[task_index] else None),
+                mode=mode,
+            )
+
+            torch.cuda.empty_cache()
+            E, L = td_seq.shape[:2]
 
             if mode == "single":
-                load_tasks_names = self.cfg.tasks
-                track_size = [self.cfg.buffer_size]
-                if self.cfg.task == "mt2-hammer-faucet":
-                    buffer_scale = 2
-                elif self.cfg.task == "mt5":
-                    buffer_scale = 5
+                if task_index == 0:
+                    # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
+                    _cfg = deepcopy(self.cfg)
+                    _cfg.episode_length = L
+                    _cfg.buffer_size = max(
+                        _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
+                    )
+                    print("Initializing buffer with capacity:", _cfg.buffer_size)
+                    self.buffer = Buffer(_cfg)
                 else:
-                    buffer_scale = 1
+                    if getattr(self.buffer.cfg, "episode_length", None) != L:
+                        self.buffer.cfg.episode_length = L
+                self.buffer.load(td_seq)
+
             elif mode == "global":
-                load_tasks_names = self.cfg.global_buffer_tasks
-                track_size = self.cfg.global_buffer_len
-                buffer_scale = 1
+                if task_index == 0:
+                    _cfg = deepcopy(self.cfg)
+                    _cfg.episode_length = L
+                    _cfg.buffer_size = self.cfg.global_buffer_size
+                    print("Initializing buffer with capacity:", _cfg.buffer_size)
+                    self.buffer_global = Buffer(_cfg)
+                else:
+                    if getattr(self.buffer_global.cfg, "episode_length", None) != L:
+                        self.buffer_global.cfg.episode_length = L
+                self.buffer_global.load(td_seq)
 
-            for task_index, task in enumerate(load_tasks_names):
-
-                print(f"Starting loading task {task_index} ({task})")
-
-                # Normalize task name: strip trailing 'v3' if present, ensure 'mw-' prefix
-                task_name = task
-                if task_name.endswith("v3"):
-                    task_name = task_name[:-3]
-                if not task_name.startswith("mw-"):
-                    task_name = "mw-" + task_name
-
-                # todo: edit _load_single_dataset
-                td_seq, metadata = self._load_single_dataset(
-                    task_name,
-                    task_index,
-                    track_size=(
-                        track_size[task_index] if track_size[task_index] else None
-                    ),
-                    mode=mode,
-                )
-
-                torch.cuda.empty_cache()
-                # E, L = td_seq.shape[:2]
-
-                # if mode == "single":
-                #     if task_index == 0:
-                #         # _cfg.steps = max(_cfg.steps, _cfg.buffer_size)
-                #         _cfg = deepcopy(self.cfg)
-                #         _cfg.episode_length = L
-                #         _cfg.buffer_size = max(
-                #             _cfg.buffer_size * buffer_scale, int(buffer_scale * E * L)
-                #         )
-                #         print("Initializing buffer with capacity:", _cfg.buffer_size)
-                #         self.buffer = Buffer(_cfg)
-                #     else:
-                #         if getattr(self.buffer.cfg, "episode_length", None) != L:
-                #             self.buffer.cfg.episode_length = L
-                #     self.buffer.load(td_seq)
-
-                # elif mode == "global":
-                #     if task_index == 0:
-                #         _cfg = deepcopy(self.cfg)
-                #         _cfg.episode_length = L
-                #         _cfg.buffer_size = self.cfg.global_buffer_size
-                #         print("Initializing buffer with capacity:", _cfg.buffer_size)
-                #         self.buffer_global = Buffer(_cfg)
-                #     else:
-                #         if getattr(self.buffer_global.cfg, "episode_length", None) != L:
-                #             self.buffer_global.cfg.episode_length = L
-                #     self.buffer_global.load(td_seq)
-
-                # print(f"Loaded sequences: episodes={E}, length={L}")
-        assert False, "Stop here for debug."
+            print(f"Loaded sequences: episodes={E}, length={L}")
+        # assert False, "Stop here for debug."
 
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""
@@ -464,6 +422,8 @@ class OnlineSingleContinualTrainer(Trainer):
             reward = torch.tensor(float("nan"))
         if terminated is None:
             terminated = torch.tensor(float("nan"))
+
+        reward = reward.cpu()
 
         # 新增：处理 task 字段
         if task is None:
@@ -487,14 +447,17 @@ class OnlineSingleContinualTrainer(Trainer):
 
         if self.cfg.use_global_buffer:
             self._load_dataset(mode="global")
+        if getattr(self.cfg, "online_virtual_learning", False):
+            self._load_dataset(mode="synthetic")
 
-        current_task_idx = len(self.cfg.tasks) - 1
+        train_metrics, done, eval_next = {}, True, False
+        current_task_idx = 0
 
-        train_metrics, dynamic_maintain_metrics, done, eval_next = {}, {}, True, False
         while self._step <= self.cfg.steps:  # the interation steps
+
             # Evaluate agent periodically
             if self._step % self.cfg.eval_freq == 0 or (
-                self._step <= 50000 and self._step % 2500 == 0
+                self._step <= 200000 and self._step % 2500 == 0
             ):
                 eval_next = True
 
@@ -518,43 +481,56 @@ class OnlineSingleContinualTrainer(Trainer):
                             "Set `episodic=true` to enable support for terminations."
                         )
                     train_metrics.update(
-                        episode_reward=torch.tensor(
+                        {f"episode_reward+{self.cfg.tasks[current_task_idx]}": torch.tensor(
                             [td["reward"] for td in self._tds[1:]]
-                        ).sum(),
-                        episode_success=info["success"],
+                        ).sum()},
+                        # episode_success=info["success"],
                         episode_length=len(self._tds),
                         episode_terminated=info["terminated"],
                     )
                     train_metrics.update(self.common_metrics())
                     self.logger.log(train_metrics, "train")
-                    if self.cfg.use_dynamic_maintain:
-                        dynamic_maintain_metrics.update(self.common_metrics())
-                        self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
+                    # if self.cfg.use_dynamic_maintain:
+                    #     dynamic_maintain_metrics.update(self.common_metrics())
+                    #     self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
 
                     # add tds to replay buffer
-                    self._ep_idx = self.buffer.add(torch.cat(self._tds))
+                    # print("shape of concatenated tds:", torch.cat(self._tds).shape)
+                    self._ep_idx = self.buffer_synthetic.add(torch.cat(self._tds))
 
                 obs = self.env.reset(current_task_idx)
-                self._tds = [self.to_td(obs, task=current_task_idx)]
+                z = self.agent.init_state(obs, task=current_task_idx)
+                self._tds = [self.to_td(z, task=current_task_idx)]
 
-            # Collect experience
-            if self._step > self.cfg.seed_steps:
-                # If configured, prefer external SAC policy for collection
-                action = self.agent.act(
-                    obs, t0=len(self._tds) == 1, task=current_task_idx
-                )
-            else:
-                # random collection during seeding
-                action = self.env.rand_act()
-            obs, reward, done, info = self.env.step(action)
-            # create and store step to TensorDict by episode
-            self._tds.append(
-                self.to_td(
-                    obs, action, reward, info["terminated"], task=current_task_idx
-                )
+                # todo: upgrade done logic
+                # update tasks periodically
+                current_task_idx += 1
+                if current_task_idx == len(self.cfg.tasks):
+                    current_task_idx = 0
+
+            action = self.agent.act(
+                z, t0=len(self._tds) == 1, task=current_task_idx, mode="virtual"
             )
+            action = action.squeeze(0)
 
-            # Update agent
+            # print("current_task_idx:", current_task_idx)
+            z, reward, done, info = self.agent.step(z, action, task=current_task_idx)
+
+            # create and store step to TensorDict by episode
+            # print("shape ",self.to_td(z, action, reward, info["terminated"], task=current_task_idx))
+            self._tds.append(
+                self.to_td(z, action, reward, info["terminated"], task=current_task_idx)
+            )
+            
+            # Pretrain agent with global buffer
+            if self._step == 0:
+                print("Pretraining agent on global buffer...")
+                for _ in range(self.cfg.seed_steps):
+                    _train_metrics = self.agent.virtual_update(self.buffer_global)
+                train_metrics.update(_train_metrics)
+                eval_next = True
+                
+            # todo: change to normal
             if self._step >= self.cfg.seed_steps:
                 if self._step == self.cfg.seed_steps:
                     num_updates = self.cfg.seed_steps
@@ -562,15 +538,18 @@ class OnlineSingleContinualTrainer(Trainer):
                 else:
                     num_updates = 1
                 for _ in range(num_updates):
-                    _train_metrics = self.agent.update(self.buffer, mode="basic")
-                    if self.cfg.use_dynamic_maintain:
-                        _dynamic_maintain_metrics = self.agent.update(
-                            self.buffer_global, mode="dynamic_maintain"
-                        )
-                # todo:
+                    _train_metrics = self.agent.virtual_update(
+                        self.buffer_global, self.buffer_synthetic
+                    )
+                    # if self.cfg.use_dynamic_maintain:
+                    #     _dynamic_maintain_metrics = self.agent.update(
+                    #         self.buffer_global, mode="dynamic_maintain"
+                    #     )
+                # print("Virtual pretrain done.")
                 train_metrics.update(_train_metrics)
-                if self.cfg.use_dynamic_maintain:
-                    dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
+            # todo:
+            # if self.cfg.use_dynamic_maintain:
+            #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             if (
                 (

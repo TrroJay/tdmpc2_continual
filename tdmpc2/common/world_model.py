@@ -88,6 +88,8 @@ class WorldModel(nn.Module):
         delattr(self._target_Qs, "params")
         self._target_Qs.__dict__["params"] = self._target_Qs_params
 
+        self.episode_step = 0
+
     def __repr__(self):
         repr = "TD-MPC2 World Model\n"
         modules = [
@@ -146,7 +148,7 @@ class WorldModel(nn.Module):
         # task_embed is concatenated along the last dimension of input x
         if isinstance(task, int):
             task = torch.tensor([task], device=x.device)
-        emb = self._task_emb(task.long())
+        emb = self._task_emb(task.long())  #
         if x.ndim == 3:
             if emb.ndim == 2:
                 emb = emb.unsqueeze(0).repeat(x.shape[0], 1, 1)
@@ -171,6 +173,7 @@ class WorldModel(nn.Module):
         if self.cfg.obs == "rgb" and obs.ndim == 5:
             print("Encoding sequence of rgb images...")
             return torch.stack([self._encoder[self.cfg.obs](o) for o in obs])
+        # print("obs shape:", obs.shape)
         return self._encoder[self.cfg.obs](obs)
 
     def next(self, z, a, task):
@@ -278,3 +281,22 @@ class WorldModel(nn.Module):
         if return_type == "min":
             return Q.min(0).values
         return Q.sum(0) / 2
+
+    def step(self, z, action, task):
+        """
+        Given observation and action, returns next latent state and reward.
+        """
+        next_z = self.next(z, action, task)
+        next_z = next_z.squeeze(0)
+        # print("next_z shape:", next_z.shape)
+        reward = self.reward(z, action, task)
+        reward = math.decode_reward(reward, self.cfg)
+        reward = reward.squeeze(0)
+        # print("reward shape:", reward.shape)
+        info = TensorDict({"terminated": 0})
+        self.episode_step += 1
+        if self.episode_step == 100:
+            # print("reward shape:", reward.shape)
+            self.episode_step = 0
+            return next_z, reward, 1, info
+        return next_z, reward, 0, info
