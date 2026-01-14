@@ -22,8 +22,8 @@ class OfflineContinualTrainer(Trainer):
     Trainer class for continual offline TD-MPC2 training. Here we assume tasks are learned sequentially.
     task sequence is specified in cfg.tasks, e.g. tasks=['cw5', 'cw10', 'cw20'].
     """
-
     def __init__(self, *args, **kwargs):
+
         super().__init__(*args, **kwargs)
         self._start_time = time()
         if self.cfg.with_agent:

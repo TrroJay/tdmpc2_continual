@@ -169,37 +169,4 @@ class Buffer:
         else:
             print(f"Warning: No buffer data to save at step {step}")
 
-    def load_buffer_checkpoint(self, filepath):
-        """Load buffer state from a checkpoint file for continual learning."""
-        try:
-            checkpoint = torch.load(filepath)
-            print(f"Loading buffer checkpoint from {filepath}")
-
-            self.load(checkpoint)
-
-            # Validate checkpoint structure
-            required_keys = ["buffer_data", "num_eps", "capacity", "step", "cfg"]
-            for key in required_keys:
-                if key not in checkpoint:
-                    raise ValueError(f'Missing key "{key}" in checkpoint file')
-
-            # Restore buffer state
-            self._num_eps = checkpoint["num_eps"]
-            self._capacity = checkpoint["capacity"]
-
-            # Initialize buffer if not already done
-            if not hasattr(self, "_buffer"):
-                # Create a dummy tensordict for initialization
-                dummy_td = None
-                # we'll initialize after we reconstruct a batched TensorDict below
-
-            # Attempt to reconstruct a batched TensorDict (num_eps x episode_length x ...) and
-            # load it through the public Buffer.load() method so the storage is initialized
-            # properly via extend(). This avoids relying on torchrl internals.
-            data = checkpoint["buffer_data"]
-            num_eps = self._num_eps
-            loaded = False
-
-        except Exception as e:
-            print(f"Failed to load buffer checkpoint from {filepath}: {e}")
-            return False
+   

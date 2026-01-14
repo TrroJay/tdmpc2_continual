@@ -49,6 +49,9 @@ class WorldModel(nn.Module):
         self._pi = layers.mlp(
             cfg.latent_dim + cfg.task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
+        self._pi_glob = layers.mlp(
+            cfg.latent_dim + cfg.task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
+        )
         self._Qs = layers.Ensemble(
             [
                 layers.mlp(
@@ -60,6 +63,7 @@ class WorldModel(nn.Module):
                 for _ in range(cfg.num_q)
             ]
         )
+        self.pi_mode = "single"
         self.apply(init.weight_init)
         init.zero_([self._reward[-1].weight, self._Qs.params["2", "weight"]])
 
@@ -98,6 +102,7 @@ class WorldModel(nn.Module):
             "Reward",
             "Termination",
             "Policy prior",
+            "Global Policy prior",
             "Q-functions",
         ]
         for i, m in enumerate(
@@ -107,6 +112,7 @@ class WorldModel(nn.Module):
                 self._reward,
                 self._termination,
                 self._pi,
+                self._pi_glob,
                 self._Qs,
             ]
         ):
@@ -124,6 +130,16 @@ class WorldModel(nn.Module):
         super().to(*args, **kwargs)
         self.init()
         return self
+
+    def set_pi_mode(self, mode):
+        """
+        Set policy prior mode.
+        `mode` can be one of [`single`, `glob`]:
+                - `single`: use single-task policy prior.
+                - `glob`: use global policy prior.
+        """
+        assert mode in {"single", "glob"}
+        self.pi_mode = mode
 
     def train(self, mode=True):
         """
@@ -215,8 +231,10 @@ class WorldModel(nn.Module):
         if self.cfg.multitask:
             z = self.task_emb(z, task)
 
-        # Gaussian policy prior
-        mean, log_std = self._pi(z).chunk(2, dim=-1)
+        if self.pi_mode == "glob":
+            mean, log_std = self._pi_glob(z).chunk(2, dim=-1)
+        elif self.pi_mode == "single":
+            mean, log_std = self._pi(z).chunk(2, dim=-1)
         log_std = math.log_std(log_std, self.log_std_min, self.log_std_dif)
         eps = torch.randn_like(mean)
 

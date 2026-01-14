@@ -621,7 +621,7 @@ class TDMPC2(torch.nn.Module):
         self.optim.zero_grad(set_to_none=True)
 
         # Update policy
-        pi_info = self.update_pi(zs.detach(), task)
+        pi_info = self.update_pi(zs.detach(), task, mode="single")
 
         # Update target Q-functions
         self.model.soft_update_target_Q()
@@ -797,6 +797,7 @@ class TDMPC2(torch.nn.Module):
     def _virtual_update(self, obs_z, action, reward, terminated, task=None):
         # obs: [horizon+1, batch_size, obs_dim]
         # Compute targets
+        
         with torch.no_grad():
             # encode next observations (obs[1:])
             if obs_z.shape[-1] == self.cfg.latent_dim:
@@ -914,7 +915,7 @@ class TDMPC2(torch.nn.Module):
             self.optim.zero_grad(set_to_none=True)
 
             # Update Policy
-            pi_info = self.update_pi(zs.detach(), task)
+            pi_info = self.update_pi(zs.detach(), task, mode="glob")
 
             # Update target Q-functions
             self.model.soft_update_target_Q()

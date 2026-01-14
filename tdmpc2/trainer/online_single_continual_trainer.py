@@ -588,6 +588,8 @@ class OnlineSingleContinualTrainer(Trainer):
                 )
             self._step += 1
         self.logger.finish(self.agent)
+        
+    
 
 
 def _is_seq_tensordict(x) -> bool:

@@ -14,7 +14,7 @@
 # print(f"正在扫描项目 {project} 中的试验...")
 
 # count = 0
-# for run in runs:
+# for run in runs:F
 #     # 4. 检查试验名称中是否包含 "SAC"（忽略大小写建议用 .upper()）
 #     if "sac" in run.name.lower():
 #         # 5. 修改 group 属性

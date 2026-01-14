@@ -32,7 +32,7 @@ class Args:
     """the wandb's project name"""
     wandb_entity: str = "trrojay-nju"
     """the entity (team) of wandb's project"""
-    wandb_group: str = "SAC_baseline_seed1"
+    wandb_group: str = "SAC_baseline_seed42"
     capture_video: bool = False
     """whether to capture videos of the agent performances (check out `videos` folder)"""
 
