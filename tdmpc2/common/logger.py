@@ -366,16 +366,14 @@ class Logger:
         """
         Args:
                 d: dict of metrics to log
-                category: one of 'pretrain', 'train', 'eval', 'cw_train', 'cw_eval'
+                category: one of 'pretrain', 'train', 'eval', 'glob_train', 'glob_eval'
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
-            if category in {"train", "eval", "dynamic_maintain"}:
+            if category in {"train", "eval", "dynamic_maintain","glob_train", "glob_eval"}:
                 xkey = "step"
             elif category == "pretrain":
                 xkey = "iteration"
-            elif category in {"cw_train", "cw_eval"}:
-                xkey = "global_iteration"
             _d = dict()
             for k, v in d.items():
                 _d[category + "/" + k] = v  # category prefix
@@ -404,5 +402,5 @@ class Logger:
                             "red",
                         )
                     )
-        if category not in { "dynamic_maintain"}:
+        if category not in {"dynamic_maintain"}:
             self._print(d, category)

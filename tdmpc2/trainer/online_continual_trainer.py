@@ -19,14 +19,14 @@ class OnlineContinualTrainer(Trainer):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._step = 0
-        self._curr_step=0
-        self._curr_task= 0
+        self._step_1 = 0
+        self._step_2 = 0
+        self._curr_step = 0
+        self._curr_task_idx = 0
         self._ep_idx = 0
-        self.task_num = len(
-            self.cfg.tasks
-        )
+        self.task_num = len(self.cfg.tasks)
         self._start_time = time()
+        self.tasks = self.cfg.tasks
 
         self.num_samplers = self.cfg.num_samplers  # 假设 cfg.num_samplers 已定义
         self.data_queue = None
@@ -51,29 +51,28 @@ class OnlineContinualTrainer(Trainer):
     def common_metrics(self, mode="curr"):
         """Return a dictionary of current metrics."""
         elapsed_time = time() - self._start_time
-        if mode == "curr":
-            return dict(
-                step=self._curr_step,
-                episode=self._ep_idx,
-                elapsed_time=elapsed_time,
-                steps_per_second=self._curr_step / elapsed_time,
-            )
-        elif mode == "all":
-            return dict(
-                step=self._step,
-                episode=self._ep_idx,
-                elapsed_time=elapsed_time,
-                steps_per_second=self._step / elapsed_time,
-            )
 
-    def _eval(self, task_idx=None):
+        step_map = {
+            "curr": self._curr_step,
+            "single_all": self._step_1,
+            "glob_all": self._step_2,
+        }
+
+        if mode not in step_map:
+            raise ValueError(f"Unknown mode: {mode}")
+
+        return_step = step_map[mode]
+
+        return dict(
+            step=return_step,
+            episode=self._ep_idx,
+            elapsed_time=elapsed_time,
+            steps_per_second=return_step / elapsed_time,
+        )
+
+    def _eval(self, tasks):
         results = dict()
-        if task_idx is None:  # for multi-task eval
-            task_range = range(0, len(self.cfg.tasks))
-        else:  # eval single task
-            task_index = len(self.cfg.tasks) - 1
-            task_range = [task_index]
-        for t_idx in task_range:
+        for t_idx, task_name in enumerate(tasks):
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
                 obs, done, ep_reward, t = self.env.reset(t_idx), False, 0, 0
@@ -87,30 +86,27 @@ class OnlineContinualTrainer(Trainer):
                 ep_successes.append(info.get("success", 0))
             results.update(
                 {
-                    f"episode_reward+{self.cfg.tasks[t_idx]}": np.nanmean(ep_rewards),
-                    f"episode_success+{self.cfg.tasks[t_idx]}": np.nanmean(
-                        ep_successes
-                    ),
-                    f"episode_reward_min+{self.cfg.tasks[t_idx]}": np.nanmin(
-                        ep_rewards
-                    ),
-                    f"episode_success_min+{self.cfg.tasks[t_idx]}": np.nanmin(
-                        ep_successes
-                    ),
+                    f"episode_reward+{task_name}": np.nanmean(ep_rewards),
+                    f"episode_success+{task_name}": np.nanmean(ep_successes),
                 }
             )
             # for i, (rew, suc) in enumerate(zip(ep_rewards, ep_successes)):
-            #     results[f"episode_reward_all+{self.cfg.tasks[t_idx]}/ep{i}"] = rew
-            #     results[f"episode_success_all+{self.cfg.tasks[t_idx]}/ep{i}"] = suc
+            #     results[f"episode_reward_all+{task_name}/ep{i}"] = rew
+            #     results[f"episode_success_all+{task_name}/ep{i}"] = suc
 
         return results
 
     def eval(self, mode="single"):
         """Evaluate a TD-MPC2 agent."""
-        if mode == "single":
-            return self._eval(-1)
-        else:  # eval glob and current task
-            return self._eval()
+        mode_map = {
+            "single": [self.tasks[self._curr_task_idx]],
+            "glob": self.tasks,
+        }
+
+        if mode not in mode_map:
+            raise ValueError(f"Unknown eval mode: {mode}")
+
+        return self._eval(mode_map[mode])
 
     # todo: test Q\R\S and different nums and different Loss
     def select_best_episodes(
@@ -444,7 +440,7 @@ class OnlineContinualTrainer(Trainer):
             )
             _cfg_synthetic = deepcopy(self.cfg)
             _cfg_synthetic.buffer_size = self.cfg.synthetic_buffer_size
-            self.buffer_generated = Buffer(_cfg_synthetic)
+            self.buffer_synthetic = Buffer(_cfg_synthetic)
 
     def _reset_buffer(self, mode="single", task_idx=None, use_select_best=False):
         # move old task data to glob buffer
@@ -537,14 +533,20 @@ class OnlineContinualTrainer(Trainer):
 
     def _train_single(self, task, task_idx):
         """Train a TD-MPC2 agent."""
-        
+
         self.agent.model.set_pi_mode("single")
-        
-        train_metrics_single, train_metrics_all, dynamic_maintain_metrics, done, eval_next ={}, {}, {}, True, False
+
+        (
+            train_metrics_single,
+            train_metrics_all,
+            dynamic_maintain_metrics,
+            done,
+            eval_next,
+        ) = ({}, {}, {}, True, False)
         while self._curr_step <= self.cfg.s_steps:  # the interation steps
-            
+
             # Evaluate agent periodically
-            if self._curr_step % self.cfg.s_eval_freq == 0 :
+            if self._curr_step % self.cfg.s_eval_freq == 0:
                 eval_next = True
 
             # Reset environment
@@ -566,26 +568,29 @@ class OnlineContinualTrainer(Trainer):
                             "Termination detected but you are not in episodic mode. "
                             "Set `episodic=true` to enable support for terminations."
                         )
-                    train_metrics_single.update({
-                        f"episode_reward+{task}":torch.tensor(
-                            [td["reward"] for td in self._tds[1:]]
-                        ).sum(),
-                        f"episode_success+{task}":info["success"],                       
-                    })
-                    
-                    train_metrics_single.update(self.common_metrics(mode="curr"))
-                    self.logger.log(train_metrics_single, "train")
-                    
-                    train_metrics_all.update(
-                        {f"episode_reward":torch.tensor(
-                            [td["reward"] for td in self._tds[1:]]
-                        ).sum(),
-                        f"episode_success":info["success"],
-                        f"episode_length":len(self._tds),
-                        f"episode_terminated":info["terminated"],  
+                    train_metrics_single.update(
+                        {
+                            f"episode_reward+{task}": torch.tensor(
+                                [td["reward"] for td in self._tds[1:]]
+                            ).sum(),
+                            f"episode_success+{task}": info["success"],
                         }
                     )
-                    
+
+                    train_metrics_single.update(self.common_metrics(mode="curr"))
+                    self.logger.log(train_metrics_single, "train")
+
+                    train_metrics_all.update(
+                        {
+                            f"episode_reward": torch.tensor(
+                                [td["reward"] for td in self._tds[1:]]
+                            ).sum(),
+                            f"episode_success": info["success"],
+                            f"episode_length": len(self._tds),
+                            f"episode_terminated": info["terminated"],
+                        }
+                    )
+
                     train_metrics_all.update(self.common_metrics(mode="all"))
                     self.logger.log(train_metrics_all, "train")
 
@@ -635,62 +640,126 @@ class OnlineContinualTrainer(Trainer):
                     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             if (
-                
-                    self._curr_step % self.cfg.save_checkpoint_steps == 0
-                    and self._curr_step < self.cfg.steps / 2
-
+                self._curr_step % self.cfg.save_checkpoint_steps == 0
+                and self._curr_step < self.cfg.steps / 2
             ) and self._curr_step > 0:
 
                 self.logger.save_checkpoint(
-                    stage=self._step, agent=self.agent, buffer=self.buffer
+                    stage=self._step_1, agent=self.agent, buffer=self.buffer
                 )
-            self._step += 1
+            self._step_1 += 1
             self._curr_step += 1
         self.logger.finish(self.agent)
-        
-    def _train_global(self, task, start_step=0):
-        
+
+    def _train_global(self):
+
         self.agent.model.set_pi_mode("glob")
 
-        while self._curr_step <= self.cfg.glob_steps:
-            glob_iteration = start_step + i
+        train_metrics, done, eval_next = {}, True, False
+        epi_task_idx = 0
 
-            # Update agent
-            train_metrics = self.agent.update(self.buffer)
+        while self._curr_step <= self.cfg.steps:  # the interation steps
 
             # Evaluate agent periodically
-            if i == 0:
-                continue
+            if self._curr_step % self.cfg.eval_freq == 0:
+                eval_next = True
 
-            if i % self.cfg.log_freq == 0 or i % self.cfg.eval_freq == 0:
+            # Reset environment
+            if done:
+                if eval_next:
 
-                # 构造一个标准的 metrics 字典
-                log_metrics = {
-                    "glob_iteration": glob_iteration,  # 使用全局步数作为 x 轴
-                    "iteration": i,  # 任务内部的步数
-                    "elapsed_time": time() - self._start_time,
-                }
-                log_metrics.update(train_metrics)  # combine training metrics
+                    eval_metrics = self.eval(mode="glob")
+                    eval_metrics.update(self.common_metrics(mode="glob_all"))
 
-                # 周期性评估时，评估所有已见任务
-                if i % self.cfg.eval_freq == 0:
-                    eval_m = {"glob_iteration": glob_iteration}
-                    for task_idx in range(self.current_task):
-                        eval_m.update(self.eval(task_idx))
-                    self.logger.log(eval_m, "cw_eval")
+                    self.logger.log(eval_metrics, "glob_eval")
+                    eval_next = False
 
-                    # todo: print eval metrics
-                    # self.logger.pprint_continual(log_metrics, self.cfg)
-
-                    if i > 0 and (
-                        i % self.cfg.save_checkpoint_steps == 0 or i == 500_000
-                    ):
-                        self.logger.save_agent(
-                            self.agent, identifier=f"task{self.current_task}_{i}"
+                if self._curr_step > 0:
+                    if info["terminated"] and not self.cfg.episodic:
+                        raise ValueError(
+                            "Termination detected but you are not in episodic mode. "
+                            "Set `episodic=true` to enable support for terminations."
                         )
+                    train_metrics.update(
+                        {
+                            f"episode_reward+{self.tasks[epi_task_idx]}": torch.tensor(
+                                [td["reward"] for td in self._tds[1:]]
+                            ).sum()
+                        },
+                        # episode_success=info["success"],
+                        episode_length=len(self._tds),
+                        episode_terminated=info["terminated"],
+                    )
+                    train_metrics.update(self.common_metrics(mode="glob_all"))
+                    self.logger.log(train_metrics, "glob_train")
+                    # if self.cfg.use_dynamic_maintain:
+                    #     dynamic_maintain_metrics.update(self.common_metrics())
+                    #     self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
 
-                # log all data to wandb with category 'cw_train'
-                self.logger.log(log_metrics, "cw_train")
+                    # add tds to replay buffer
+                    # print("shape of concatenated tds:", torch.cat(self._tds).shape)
+                    self._ep_idx = self.buffer_synthetic.add(torch.cat(self._tds))
+
+                obs = self.env.reset(epi_task_idx)
+                z = self.agent.init_state(obs, task=epi_task_idx)
+                self._tds = [self.to_td(z, task=epi_task_idx)]
+
+                # todo: upgrade done logic
+                # update tasks periodically
+                epi_task_idx += 1
+                if epi_task_idx == len(self.cfg.tasks):
+                    epi_task_idx = 0
+
+            action = self.agent.act(
+                z, t0=len(self._tds) == 1, task=epi_task_idx, mode="virtual"
+            )
+            action = action.squeeze(0)
+            z, reward, done, info = self.agent.step(z, action, task=epi_task_idx)
+
+            # create and store step to TensorDict by episode
+            # print("shape ",self.to_td(z, action, reward, info["terminated"], task=epi_task_idx))
+            self._tds.append(
+                self.to_td(z, action, reward, info["terminated"], task=epi_task_idx)
+            )
+
+            # Pretrain agent with global buffer
+            if self._curr_step == 0:
+                print("Pretraining agent on global buffer data...")
+                for _ in range(self.cfg.seed_steps):
+                    _train_metrics = self.agent.virtual_update(self.buffer_glob)
+                train_metrics.update(_train_metrics)
+                eval_next = True
+
+            # todo: change to normal
+            if self._curr_step >= self.cfg.seed_steps:
+                if self._curr_step == self.cfg.seed_steps:
+                    num_updates = self.cfg.seed_steps
+                    print("Pretraining agent on seed data...")
+                else:
+                    num_updates = 1
+                for _ in range(num_updates):
+                    _train_metrics = self.agent.virtual_update(
+                        self.buffer_glob, self.buffer_synthetic
+                    )
+                    # if self.cfg.use_dynamic_maintain:
+                    #     _dynamic_maintain_metrics = self.agent.update(
+                    #         self.buffer_global, mode="dynamic_maintain"
+                    #     )
+                # print("Virtual pretrain done.")
+                train_metrics.update(_train_metrics)
+            # todo:
+            # if self.cfg.use_dynamic_maintain:
+            #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
+
+            if (
+                self._curr_step % self.cfg.save_checkpoint_steps == 0
+                and self._curr_step > 0
+            ):
+                self.logger.save_checkpoint(
+                    stage=self._step_2, agent=self.agent, buffer=self.buffer
+                )
+            self._curr_step += 1
+        self.logger.finish(self.agent)
 
     def train(self):
         """Train a TD-MPC2 agent."""
@@ -713,12 +782,12 @@ class OnlineContinualTrainer(Trainer):
                 f"Starting task {self._curr_task} ({task}), training for {self.cfg.s_steps} iterations..."
             )
 
-            self._curr_step=0
+            self._curr_step = 0
             self._train_single(task, self._curr_task)
-            
-            self._curr_step=0
+
+            self._curr_step = 0
             self._train_global(task, self._curr_task)
-            
+
             # 任务结束后的最终评估
             # final_eval_metrics = {}
             # print(f"Evaluating on all {self.current_task} seen tasks...")
