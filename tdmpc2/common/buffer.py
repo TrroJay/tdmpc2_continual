@@ -21,17 +21,17 @@ class Buffer:
         self.cfg = cfg
         self._device = torch.device("cuda:0")
         # self._capacity = min(cfg.buffer_size, cfg.steps)
-        self._capacity = cfg.buffer_size
+        self._capacity = self.cfg.buffer_size
         self._sampler = SliceSampler(
-            num_slices=self.cfg.batch_size, 
+            num_slices=self.cfg.batch_size,
             # batch_size means number of sequences sampled per batch
             end_key=None,
             traj_key="episode",
             truncated_key=None,
             strict_length=True,
-            cache_values=cfg.multitask,
+            cache_values=self.cfg.multitask,
         )
-        self._batch_size = cfg.batch_size * (cfg.horizon + 1)
+        self._batch_size = self.cfg.batch_size * (self.cfg.horizon + 1)
         self._num_eps = 0
 
     @property
@@ -53,7 +53,7 @@ class Buffer:
             sampler=self._sampler,
             pin_memory=True,
             prefetch=8,
-            batch_size=self._batch_size, # _batch_size: (horizon+1) x batch_size
+            batch_size=self._batch_size,  # _batch_size: (horizon+1) x batch_size
         )
 
     def _init(self, tds):
@@ -118,7 +118,7 @@ class Buffer:
         ).to(self._device, non_blocking=True)
         obs = td.get("obs").contiguous()
         action = td.get("action")[1:].contiguous()
-        reward = td.get("reward")[1:].unsqueeze(-1).contiguous() 
+        reward = td.get("reward")[1:].unsqueeze(-1).contiguous()
         terminated = td.get("terminated", None)
         if terminated is not None:
             terminated = td.get("terminated")[1:].unsqueeze(-1).contiguous()
@@ -168,5 +168,3 @@ class Buffer:
             # print(f'Saved buffer checkpoint with {self._num_eps} episodes to {filepath}')
         else:
             print(f"Warning: No buffer data to save at step {step}")
-
-   

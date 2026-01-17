@@ -23,6 +23,7 @@ discount_max: 0.995
 data_dir: ???
 
 
+
 # planning
 mpc: true
 iterations: 6
@@ -59,7 +60,6 @@ simnorm_dim: 8
 # logging
 wandb_project: tdmpc2-metaworld
 wandb_entity: trrojay-nju
-wandb_group: ??? # todo
 wandb_silent: false
 enable_wandb: true
 save_csv: true
@@ -68,7 +68,7 @@ save_csv: true
 compile: false
 save_video: false
 save_agent: true
-seed: 1
+seed: 42
 
 # convenience
 work_dir: ???
@@ -86,7 +86,7 @@ bin_size: ???
 
 # personalized
 save_buffer: false
-save_checkpoint_steps: 100_000
+save_checkpoint_steps: 250_000
 resume: false
 
 # ---------------------------------------------------
@@ -95,23 +95,26 @@ resume: false
 
 # continual learning
 continual_learning: true
-exp_name: On_C_CW10
+exp_name: Baseline_1
+
+# general settings
+eval_episodes: 20
+steps: 1_000_000 # fake
+buffer_size: 1 # fake
 
 # buffer settings
 use_glob_buffer: true
-glob_buffer_size: 2_000_000
+glob_buffer_size: 1_200_000
 glob_steps: 500_000 # todo: set according to total steps
 s_buffer_size: 1_000_000
-s_steps: 500_000 
+s_steps: 250_000 
 
 # single evaluation
 checkpoint: ???
-s_eval_episodes: 20
-s_eval_freq: 25_000 #50000 
+s_eval_freq: 25_000 
 
 # global policy evaluation
-glob_eval_episodes: 20
-glob_eval_freq: 10_000
+glob_eval_freq: 10_000 
 
 # single policy training
 use_dynamic_maintain: true
@@ -119,11 +122,13 @@ use_dynamic_maintain: true
 # virtual learning
 online_virtual_learning: true
 synthetic_buffer_size: 2_000_000
+virtual_sample_freq: 5
+real_data_ratio: 1
 
 # episode selection
-use_epi_select: true
+use_epi_select: false
 selected_epi_num: 1_000
-
+old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push-wall/1/On_S_C_mt2_push-wall__dynamic_no-Q_select_6/checkpoints/stage_200000/agent_200000.pt"
 # # single continual learning
 # online_single_continual: false # multitask: true, continual_world: false
 # with_agent: false
@@ -135,9 +140,6 @@ selected_epi_num: 1_000
 # global_buffer_len: ["1000000"]
 
 
-use_value_selection: false
-selected_episodes_nums: [2000,2000,2000]
-old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push/1/On_S_C_mt2_push__dynamic_no-Q/checkpoints/stage_200000/agent_200000.pt"
 # todo: set episodes number for each task in the global buffer
 
 

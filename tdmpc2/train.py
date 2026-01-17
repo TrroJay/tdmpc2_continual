@@ -22,13 +22,14 @@ from trainer.online_trainer import OnlineTrainer
 from trainer.offline_continual_trainer import OfflineContinualTrainer
 from trainer.online_single_continual_trainer import OnlineSingleContinualTrainer
 from trainer.online_virtual_trainer import OnlineVirtualTrainer
+from trainer.online_continual_trainer import OnlineContinualTrainer
 from common.logger import Logger
 
 torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision("high")
 
 
-@hydra.main(config_name="config_single_offline_faucet", config_path="config/")
+@hydra.main(config_name="config_online", config_path="config/")
 def train(cfg: dict):
     """
     Script for training single-task / multi-task TD-MPC2 agents.
@@ -51,26 +52,25 @@ def train(cfg: dict):
     ```
     """
     assert torch.cuda.is_available()
-    assert cfg.steps > 0, "Must train for at least 1 step."
     cfg = parse_cfg(cfg)
     set_seed(cfg.seed)
     print(colored("Work dir:", "yellow", attrs=["bold"]), cfg.work_dir)
 
-    if cfg.get("online_single_continual", False):
+    if cfg.continual_learning:
+        trainer_cls = OnlineContinualTrainer
+        print("Continual World Training")
+    elif cfg.get("online_single_continual", False):
         trainer_cls = OnlineSingleContinualTrainer
         print("Online Single Continual Training")
     elif cfg.get("online_virtual_learning", False):
         trainer_cls = OnlineVirtualTrainer
         print("Online Virtual Learning Training")
-    elif cfg.continual_world:
-        trainer_cls = OfflineContinualTrainer
-        print("Continual World Training")
     elif cfg.multitask:
         trainer_cls = OfflineTrainer
         print("Multi-task Training")
     else:
         trainer_cls = OnlineTrainer
-    
+
     trainer = trainer_cls(
         cfg=cfg,
         env=make_env(cfg),

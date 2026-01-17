@@ -63,7 +63,7 @@ class WorldModel(nn.Module):
                 for _ in range(cfg.num_q)
             ]
         )
-        self.pi_mode = "single"
+
         self.apply(init.weight_init)
         init.zero_([self._reward[-1].weight, self._Qs.params["2", "weight"]])
 
@@ -93,6 +93,7 @@ class WorldModel(nn.Module):
         self._target_Qs.__dict__["params"] = self._target_Qs_params
 
         self.episode_step = 0
+        self.pi_mode = "single"
 
     def __repr__(self):
         repr = "TD-MPC2 World Model\n"

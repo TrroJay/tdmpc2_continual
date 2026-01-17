@@ -515,7 +515,7 @@ class TDMPC2(torch.nn.Module):
         # Compute targets
         with torch.no_grad():
             # encode next observations (obs[1:])
-            if self.cfg.use_frame_flow:
+            if getattr(self.cfg, "use_frame_flow", False):
                 next_z = self.model.encode(obs[1:], task)
             else:
                 next_z = self.model.encode(obs[1:], task)
@@ -535,7 +535,7 @@ class TDMPC2(torch.nn.Module):
                 self.cfg.latent_dim,  # latent_dim = 512
                 device=self.device,
             )
-            if self.cfg.use_frame_flow:
+            if getattr(self.cfg, "use_frame_flow", False):
                 z = self.model.encode(obs[0], task)
             else:
                 z = self.model.encode(obs[0], task)
@@ -621,7 +621,7 @@ class TDMPC2(torch.nn.Module):
         self.optim.zero_grad(set_to_none=True)
 
         # Update policy
-        pi_info = self.update_pi(zs.detach(), task, mode="single")
+        pi_info = self.update_pi(zs.detach(), task)
 
         # Update target Q-functions
         self.model.soft_update_target_Q()
@@ -663,7 +663,7 @@ class TDMPC2(torch.nn.Module):
         # Compute targets
         with torch.no_grad():
             # encode next observations (obs[1:])
-            if self.cfg.use_frame_flow:
+            if getattr(self.cfg, "use_frame_flow", False):
                 next_z = self.model.encode(obs[1:], task)
             else:
                 next_z = self.model.encode(obs[1:], task)
@@ -683,7 +683,7 @@ class TDMPC2(torch.nn.Module):
                 self.cfg.latent_dim,  # latent_dim = 512
                 device=self.device,
             )
-            if self.cfg.use_frame_flow:
+            if getattr(self.cfg, "use_frame_flow", False):
                 z = self.model.encode(obs[0], task)
             else:
                 z = self.model.encode(obs[0], task)
@@ -797,7 +797,7 @@ class TDMPC2(torch.nn.Module):
     def _virtual_update(self, obs_z, action, reward, terminated, task=None):
         # obs: [horizon+1, batch_size, obs_dim]
         # Compute targets
-        
+
         with torch.no_grad():
             # encode next observations (obs[1:])
             if obs_z.shape[-1] == self.cfg.latent_dim:
@@ -915,7 +915,7 @@ class TDMPC2(torch.nn.Module):
             self.optim.zero_grad(set_to_none=True)
 
             # Update Policy
-            pi_info = self.update_pi(zs.detach(), task, mode="glob")
+            pi_info = self.update_pi(zs.detach(), task)
 
             # Update target Q-functions
             self.model.soft_update_target_Q()
@@ -977,7 +977,7 @@ class TDMPC2(torch.nn.Module):
         else:
             # Sample from both buffers
             batch_size = self.cfg.batch_size
-            n_real = int(0.2 * batch_size)
+            n_real = int(self.cfg.real_data_ratio * batch_size)
             n_syn = batch_size - n_real
 
             # Real data (needs encoding)
@@ -989,8 +989,6 @@ class TDMPC2(torch.nn.Module):
             term_real = term_real[:, :n_real]
             if task_real is not None:
                 task_real = task_real[:n_real]
-            # print("obs_real shape:", obs_real.shape)
-            # print("task_real shape:", task_real.shape)
 
             # Synthetic data (already latent)
             obs_syn, act_syn, rew_syn, term_syn, task_syn = buffer_synthetic.sample()

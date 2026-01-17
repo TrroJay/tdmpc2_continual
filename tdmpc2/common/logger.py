@@ -27,6 +27,8 @@ CAT_TO_COLOR = {
     "eval": "green",
     "cw_train": "magenta",
     "cw_eval": "cyan",
+    "glob_train": "magenta",
+    "glob_eval": "cyan",
 }
 
 
@@ -174,7 +176,7 @@ class Logger:
                     type="model",
                 )
                 artifact.add_file(fp)
-                self._wandb.log_artifact(artifact)
+                # self._wandb.log_artifact(artifact)
 
     def finish(self, agent=None):
         try:
@@ -184,7 +186,7 @@ class Logger:
         if self._wandb:
             self._wandb.finish()
 
-    def save_checkpoint(self, stage, agent=None, buffer=None):
+    def save_checkpoint(self, stage, agent=None, buffer=None, buffer_glob=None):
         """
         Save checkpoint including agent model and buffer data.
 
@@ -213,7 +215,7 @@ class Logger:
                         type="checkpoint",
                     )
                     artifact.add_file(agent_path)
-                    self._wandb.log_artifact(artifact)
+                    # self._wandb.log_artifact(artifact)
 
             except Exception as e:
                 print(colored(f"Failed to save agent checkpoint: {e}", "red"))
@@ -227,6 +229,19 @@ class Logger:
 
             except Exception as e:
                 print(colored(f"Failed to save buffer checkpoint: {e}", "red"))
+
+        if self._save_buffer and buffer_glob is not None:
+            try:
+                buffer_glob_path = checkpoint_dir / f"glob_buffer_{stage}.pt"
+                buffer_glob.save_buffer(buffer_glob_path, stage)
+                print(
+                    colored(
+                        f"Saved global buffer checkpoint to {buffer_glob_path}", "green"
+                    )
+                )
+
+            except Exception as e:
+                print(colored(f"Failed to save global buffer checkpoint: {e}", "red"))
 
         print(colored(f"Checkpoint saved for stage {stage}", "blue", attrs=["bold"]))
 
@@ -370,14 +385,20 @@ class Logger:
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
-            if category in {"train", "eval", "dynamic_maintain","glob_train", "glob_eval"}:
+            if category in {
+                "train",
+                "eval",
+                "dynamic_maintain",
+                "glob_train",
+                "glob_eval",
+            }:
                 xkey = "step"
             elif category == "pretrain":
                 xkey = "iteration"
             _d = dict()
             for k, v in d.items():
                 _d[category + "/" + k] = v  # category prefix
-            self._wandb.log(_d, step=d[xkey])  #
+            self._wandb.log(_d)  #
         if category == "eval" and self._save_csv:
             reward_key = None
             if "episode_reward+avg_metaworld" in d:

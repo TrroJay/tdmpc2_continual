@@ -176,7 +176,7 @@ def enc(cfg, out={}):
     for k in cfg.obs_shape.keys():
         print("Creating encoder for observation key:", k)
         if k == "state":
-            if cfg.use_frame_flow:
+            if getattr(cfg, "use_frame_flow", False):
                 out[k] = StateFlareEncoder(cfg)
             else:
                 out[k] = mlp(

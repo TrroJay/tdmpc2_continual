@@ -175,7 +175,7 @@ class MetaWorldAdapter(gym.Wrapper):
     def reset(self, seed=None, **kwargs):
         if seed is not None:
             self._seed = seed
-        self.env.seed(self._seed)
+            self.env.seed(self._seed)
         obs = self.env.reset()
         # 适配 Gymnasium: reset 返回 (obs, info)
         # MetaWorld 原生通常只返回 obs，或者旧版 Gym 格式
