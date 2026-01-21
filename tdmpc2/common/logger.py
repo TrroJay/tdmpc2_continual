@@ -153,7 +153,16 @@ class Logger:
         )
 
         print(colored("Logs will be synced with wandb.", "blue", attrs=["bold"]))
+
         self._wandb = wandb
+        self._wandb.define_metric("train/*", step_metric="step_1")
+        self._wandb.define_metric("eval/*", step_metric="step_1")
+        self._wandb.define_metric("dynamic_maintain/*", step_metric="step_1")
+        self._wandb.define_metric("glob_train/*", step_metric="step_2")
+        self._wandb.define_metric("glob_eval/*", step_metric="step_2")
+        self._wandb.define_metric("step_1", hidden=True)
+        self._wandb.define_metric("step_2", hidden=True)
+
         self._video = (
             VideoRecorder(cfg, self._wandb) if self._wandb and cfg.save_video else None
         )
@@ -340,7 +349,7 @@ class Logger:
             if "+" not in k:
                 continue
             task = k.split("+")[1]
-            if task in TASK_SET["cw10"]:
+            if task in TASK_SET["CW10"]:
                 # Meta-World tasks: show reward or success appropriately
                 if k.startswith("episode_reward"):
                     metaworld_reward.append(v)
@@ -349,7 +358,7 @@ class Logger:
                     print(colored(f"  {task:<22}\tS: {v:.02f}", "yellow"))
 
         # Compute and print averages similar to pprint_multitask
-        if cfg.task == "cw5" or cfg.task == "cw10":
+        if cfg.task == "CW5" or cfg.task == "CW10":
             metaworld_reward = (
                 np.nanmean(metaworld_reward)
                 if len(metaworld_reward) > 0
@@ -385,17 +394,18 @@ class Logger:
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
+            _d = dict()
             if category in {
                 "train",
                 "eval",
                 "dynamic_maintain",
-                "glob_train",
-                "glob_eval",
             }:
                 xkey = "step"
+                _d["step_1"] = d[xkey]
             elif category == "pretrain":
-                xkey = "iteration"
-            _d = dict()
+                _d["step_1"] = d["iteration"]
+            elif category in {"glob_train", "glob_eval"}:
+                _d["step_2"] = d["step"]
             for k, v in d.items():
                 _d[category + "/" + k] = v  # category prefix
             self._wandb.log(_d)  #

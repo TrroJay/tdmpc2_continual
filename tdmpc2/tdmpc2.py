@@ -51,6 +51,9 @@ class TDMPC2(torch.nn.Module):
         self.pi_optim = torch.optim.Adam(
             self.model._pi.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True
         )
+        self.glob_pi_optim = torch.optim.Adam(
+            self.model._pi_glob.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True
+        )
         self.model.eval()
         self.scale = RunningScale(cfg)
         self.cfg.iterations += 2 * int(
@@ -64,8 +67,8 @@ class TDMPC2(torch.nn.Module):
             if self.cfg.multitask
             else self._get_discount(cfg.episode_length)
         )
-        print("Episode length:", cfg.episode_length)
-        print("Discount factor:", self.discount)
+        # print("Episode length:", cfg.episode_length)
+        # print("Discount factor:", self.discount)
         self._prev_mean = torch.nn.Buffer(
             torch.zeros(self.cfg.horizon, self.cfg.action_dim, device=self.device)
         )
@@ -74,6 +77,7 @@ class TDMPC2(torch.nn.Module):
         # 	self._update = torch.compile(self._update, mode="reduce-overhead")
 
         self.scaler = torch.amp.GradScaler()
+        self.optim_mode = "single"
 
     @property
     def plan(self):
@@ -275,7 +279,10 @@ class TDMPC2(torch.nn.Module):
                     task=task,
                     mode="virtual",
                 ).cpu()
-            assert False, "Not implemented yet for virtual mode without MPC."
+            action, info = self.model.pi(obs, task)
+            if eval_mode:
+                action = info["mean"]
+            return action[0].cpu()
 
     @torch.no_grad()
     def step(self, z, action, task=None):
@@ -343,6 +350,21 @@ class TDMPC2(torch.nn.Module):
         return G + discount * (1 - termination) * self.model.Q(
             z, action, task, return_type="avg"
         )
+
+    def reset_pi_optim(self, mode):
+        assert mode in ["single", "glob"], "Invalid optim mode"
+        self.optim_mode = mode
+        if mode == "single":
+            self.pi_optim = torch.optim.Adam(
+                self.model._pi.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True
+            )
+        elif mode == "glob":
+            self.glob_pi_optim = torch.optim.Adam(
+                self.model._pi_glob.parameters(),
+                lr=self.cfg.lr,
+                eps=1e-5,
+                capturable=True,
+            )
 
     @torch.no_grad()
     def _plan(self, obs, t0=False, eval_mode=False, task=None, mode="online"):
@@ -462,7 +484,9 @@ class TDMPC2(torch.nn.Module):
         """
         action, info = self.model.pi(zs, task)
         qs = self.model.Q(zs, action, task, return_type="avg", detach=True)
-        self.scale.update(qs[0])  # scale Q values according to tasks
+        self.scale.update(
+            qs[0]
+        )  # scale Q values according to tasks, use only real data
         qs = self.scale(qs)
 
         # Loss is a weighted sum of Q-values
@@ -475,8 +499,13 @@ class TDMPC2(torch.nn.Module):
         pi_grad_norm = torch.nn.utils.clip_grad_norm_(
             self.model._pi.parameters(), self.cfg.grad_clip_norm
         )
-        self.pi_optim.step()
-        self.pi_optim.zero_grad(set_to_none=True)
+
+        if self.optim_mode == "glob":
+            self.glob_pi_optim.step()
+            self.glob_pi_optim.zero_grad(set_to_none=True)
+        elif self.optim_mode == "single":
+            self.pi_optim.step()
+            self.pi_optim.zero_grad(set_to_none=True)
 
         info = TensorDict(
             {
@@ -514,11 +543,8 @@ class TDMPC2(torch.nn.Module):
     def _update(self, obs, action, reward, terminated, task=None):
         # Compute targets
         with torch.no_grad():
-            # encode next observations (obs[1:])
-            if getattr(self.cfg, "use_frame_flow", False):
-                next_z = self.model.encode(obs[1:], task)
-            else:
-                next_z = self.model.encode(obs[1:], task)
+
+            next_z = self.model.encode(obs[1:], task)
             # compute td targets from 5 Q values
             td_targets = self._td_target(next_z, reward, terminated, task)
 

@@ -39,7 +39,7 @@ class Args:
     # Algorithm specific arguments
     env_id: str = "push-back-v3"
     """the environment id of the task"""
-    total_timesteps: int = 2000000
+    total_timesteps: int = 2000_000
     """total timesteps of the experiments"""
     num_envs: int = 1
     """the number of parallel game environments"""

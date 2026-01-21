@@ -70,27 +70,46 @@ class OnlineContinualTrainer(Trainer):
         return_step = step_map[mode]
         return_ep_idx = ep_map[mode]
 
-        return dict(
-            step=return_step,
-            episode=return_ep_idx,
-            elapsed_time=elapsed_time,
-            steps_per_second=return_step / elapsed_time,
-        )
+        if mode == "curr":
+            return dict(
+                step=return_step,
+            )
+        else:
+            return dict(
+                step=return_step,
+                episode=return_ep_idx,
+                elapsed_time=elapsed_time,
+                steps_per_second=return_step / elapsed_time,
+            )
 
     def _eval(self, tasks):
         results = dict()
         for t_idx, task_name in enumerate(tasks):
+            if len(tasks) == 1:
+                t_idx = self._curr_task_idx
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
-                obs, done, ep_reward, t = self.env.reset(t_idx), False, 0, 0
+                obs, done, ep_reward, t = (
+                    self.env.reset(t_idx),
+                    False,
+                    0,
+                    0,
+                )
                 while not done:
                     torch.compiler.cudagraph_mark_step_begin()
-                    action = self.agent.act(obs, t0=t == 0, eval_mode=True, task=t_idx)
+                    action = self.agent.act(
+                        obs,
+                        t0=t == 0,
+                        eval_mode=True,
+                        task=t_idx,
+                        mode="online",
+                    )
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
                     t += 1
                 ep_rewards.append(ep_reward)
                 ep_successes.append(info.get("success", 0))
+
             results.update(
                 {
                     f"episode_reward+{task_name}": np.nanmean(ep_rewards),
@@ -124,9 +143,10 @@ class OnlineContinualTrainer(Trainer):
 
     def eval(self, mode="single"):
         """Evaluate a TD-MPC2 agent."""
+        addi_task_num = 1 if self._curr_task_idx == len(self.tasks) - 1 else 2
         mode_map = {
             "single": [self.tasks[self._curr_task_idx]],
-            "glob": self.tasks[: self._curr_task_idx + 1],
+            "glob": self.tasks[: self._curr_task_idx + addi_task_num],
         }
 
         if mode not in mode_map:
@@ -522,6 +542,16 @@ class OnlineContinualTrainer(Trainer):
         _cfg_single.buffer_size = self.cfg.s_buffer_size
         self.buffer = Buffer(_cfg_single)
 
+    def _reset_networks(self, mode="single"):
+        if mode == "single":
+            self.agent.model.set_pi_mode("single")
+            self.agent.model.reset_pi_network()
+            self.agent.reset_pi_optim(mode="single")
+        elif mode == "glob":
+            self.agent.model.set_pi_mode("glob")
+            self.agent.model.reset_pi_network()
+            self.agent.reset_pi_optim(mode="glob")
+
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""
         if isinstance(obs, dict):
@@ -560,8 +590,6 @@ class OnlineContinualTrainer(Trainer):
     def _train_single(self, task, task_idx):
         """Train a TD-MPC2 agent."""
 
-        self.agent.model.set_pi_mode("single")
-
         (
             train_metrics_single,
             train_metrics_all,
@@ -569,10 +597,10 @@ class OnlineContinualTrainer(Trainer):
             done,
             eval_next,
         ) = ({}, {}, {}, True, False)
-        while self._curr_step <= self.cfg.s_steps:  # the interation steps
+        while self._curr_step < self.cfg.s_steps:  # the interation steps
 
             # Evaluate agent periodically
-            if self._curr_step % self.cfg.s_eval_freq == 0 and self._curr_step > 0:
+            if self._curr_step % self.cfg.s_eval_freq == 0:
                 eval_next = True
 
             # Reset environment
@@ -614,10 +642,11 @@ class OnlineContinualTrainer(Trainer):
                     )
 
                     train_metrics_all.update(self.common_metrics(mode="single_all"))
-                    train_metrics_all.update(train_metrics_single)
+
+                    self.logger.log(train_metrics_single, "train")
                     self.logger.log(train_metrics_all, "train")
 
-                    if self.cfg.use_dynamic_maintain:
+                    if self.cfg.use_dynamic_maintain and task_idx > 0:
                         dynamic_maintain_metrics.update(
                             self.common_metrics(mode="single_all")
                         )
@@ -685,21 +714,18 @@ class OnlineContinualTrainer(Trainer):
 
     def _train_global(self, curr_task_idx):
 
-        self.agent.model.set_pi_mode("glob")
-
         train_metrics, done, eval_next = {}, True, False
         epi_task_idx = random.randint(0, curr_task_idx)
 
-        while self._curr_step <= self.cfg.glob_steps:  # the interation steps
+        while self._curr_step < self.cfg.glob_steps:  # the interation steps
 
             # Evaluate agent periodically
 
-            if self._curr_step % self.cfg.glob_eval_freq == 0 and self._curr_step > 0:
+            if self._curr_step % self.cfg.glob_eval_freq == 0 or self._curr_step == 1:
                 eval_metrics = self.eval(mode="glob")
                 eval_metrics.update(self.common_metrics(mode="glob_all"))
 
                 self.logger.log(eval_metrics, "glob_eval")
-                # eval_next = False
 
             if self._curr_step % self.cfg.virtual_sample_freq == 0:
                 # Reset environment
@@ -759,7 +785,6 @@ class OnlineContinualTrainer(Trainer):
                 for _ in range(self.cfg.seed_steps):
                     _train_metrics = self.agent.virtual_update(self.buffer_glob)
                 train_metrics.update(_train_metrics)
-                eval_next = True
 
             # todo: change to normal
             if self._curr_step >= self.cfg.seed_steps:
@@ -808,8 +833,13 @@ class OnlineContinualTrainer(Trainer):
                 f"Starting task {self._curr_task_idx} ({task}), training for {self.cfg.s_steps} iterations..."
             )
 
+            if self._curr_task_idx > 0:
+                self._reset_networks("single")
+
             self._curr_step = 0
             self._train_single(task, self._curr_task_idx)
+
+            self._reset_networks("glob")  # change to glob mode
 
             self._reset_buffer(self._curr_task_idx)
 

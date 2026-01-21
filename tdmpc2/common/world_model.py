@@ -142,6 +142,17 @@ class WorldModel(nn.Module):
         assert mode in {"single", "glob"}
         self.pi_mode = mode
 
+    def reset_pi_network(self):
+        """
+        reset_pi network when entering a new task
+        """
+        if self.pi_mode == "single":
+            self._pi.apply(init.weight_init)
+            init.zero_([self._pi[-1].weight])
+        elif self.pi_mode == "glob":
+            self._pi_glob.apply(init.weight_init)
+            init.zero_([self._pi_glob[-1].weight])
+
     def train(self, mode=True):
         """
         Overriding `train` method to keep target Q-networks in eval mode.

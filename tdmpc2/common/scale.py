@@ -19,8 +19,8 @@ class RunningScale(torch.nn.Module):
 		self._percentiles.copy_(state_dict['percentiles'])
 
 	def _positions(self, x_shape):
-		positions = self._percentiles * (x_shape-1) / 100
-		floored = torch.floor(positions)
+		positions = self._percentiles * (x_shape-1) / 100 # get two numbers here
+		floored = torch.floor(positions) # set to int
 		ceiled = floored + 1
 		ceiled = torch.where(ceiled > x_shape - 1, x_shape - 1, ceiled)
 		weight_ceiled = positions-floored
@@ -37,9 +37,9 @@ class RunningScale(torch.nn.Module):
 		return (d0+d1).reshape(-1, *x_shape[1:]).to(x_dtype)
 
 	def update(self, x):
-		percentiles = self._percentile(x.detach())
+		percentiles = self._percentile(x.detach()) # percentiles contains two values, percentiles[0]: 5% and percentiles[1]: 95%
 		value = torch.clamp(percentiles[1] - percentiles[0], min=1.)
-		self.value.data.lerp_(value, self.cfg.tau)
+		self.value.data.lerp_(value, self.cfg.tau) # ema update
 
 	def forward(self, x, update=False):
 		if update:
