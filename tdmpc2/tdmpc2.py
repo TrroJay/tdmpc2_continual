@@ -73,8 +73,9 @@ class TDMPC2(torch.nn.Module):
             torch.zeros(self.cfg.horizon, self.cfg.action_dim, device=self.device)
         )
         # if cfg.compile:
-        # 	print('Compiling update function with torch.compile...')
-        # 	self._update = torch.compile(self._update, mode="reduce-overhead")
+        #     print("Compiling update function with torch.compile...")
+        #     self._update = torch.compile(self._update, mode="default")
+        #     self.update_pi = torch.compile(self.update_pi, mode="default")
 
         self.scaler = torch.amp.GradScaler()
         self.optim_mode = "single"
@@ -85,8 +86,8 @@ class TDMPC2(torch.nn.Module):
         if _plan_val is not None:
             return _plan_val
         if self.cfg.compile:
-            # plan = torch.compile(self._plan, mode="reduce-overhead")
-            plan = self._plan
+            plan = torch.compile(self._plan, mode="default")
+            plan = self.plan
         else:
             plan = self._plan
         self._plan_val = plan

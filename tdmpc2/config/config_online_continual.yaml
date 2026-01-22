@@ -95,6 +95,7 @@ resume: false
 
 # continual learning
 continual_learning: true
+continual_learning_exp: complete
 exp_name: Baseline_6
 
 # general settings

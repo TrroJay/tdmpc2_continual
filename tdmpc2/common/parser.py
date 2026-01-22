@@ -98,7 +98,9 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
     else:
         cfg.task_dim = 0
 
-    if cfg.use_glob_buffer and getattr(cfg, "online_single_continual", False):
+    if getattr(cfg, "use_glob_buffer", False) and getattr(
+        cfg, "online_single_continual", False
+    ):
         cfg.tasks = cfg.glob_buffer_tasks
         if not getattr(cfg, "online_virtual_learning", False):
             cfg.tasks.append(TASK_SET.get(cfg.task, cfg.task))

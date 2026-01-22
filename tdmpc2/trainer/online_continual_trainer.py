@@ -551,6 +551,8 @@ class OnlineContinualTrainer(Trainer):
             self.agent.model.set_pi_mode("glob")
             self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="glob")
+        elif mode == "all":
+            self.agent = self.agent.__class__(self.cfg)
 
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""
@@ -600,7 +602,9 @@ class OnlineContinualTrainer(Trainer):
         while self._curr_step < self.cfg.s_steps:  # the interation steps
 
             # Evaluate agent periodically
-            if self._curr_step % self.cfg.s_eval_freq == 0:
+            if (
+                self._curr_step % self.cfg.s_eval_freq == 0 and self._curr_step > 0
+            ) or (self._curr_step == 0 and getattr(self.cfg, "s_eval_at_first", True)):
                 eval_next = True
 
             # Reset environment
@@ -646,7 +650,10 @@ class OnlineContinualTrainer(Trainer):
                     self.logger.log(train_metrics_single, "train")
                     self.logger.log(train_metrics_all, "train")
 
-                    if self.cfg.use_dynamic_maintain and task_idx > 0:
+                    if (
+                        getattr(self.cfg, "use_dynamic_maintain", False)
+                        and task_idx > 0
+                    ):
                         dynamic_maintain_metrics.update(
                             self.common_metrics(mode="single_all")
                         )
@@ -682,13 +689,16 @@ class OnlineContinualTrainer(Trainer):
                     num_updates = 1
                 for _ in range(num_updates):
                     _train_metrics = self.agent.update(self.buffer, mode="basic")
-                    if self.cfg.use_dynamic_maintain and task_idx > 0:
+                    if (
+                        getattr(self.cfg, "use_dynamic_maintain", False)
+                        and task_idx > 0
+                    ):
                         _dynamic_maintain_metrics = self.agent.update(
                             self.buffer_glob, mode="dynamic_maintain"
                         )
                 # todo:
                 train_metrics_all.update(_train_metrics)
-                if self.cfg.use_dynamic_maintain and task_idx > 0:
+                if getattr(self.cfg, "use_dynamic_maintain", False) and task_idx > 0:
                     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             # Save checkpoint periodically, Save only when training single policy
@@ -702,7 +712,9 @@ class OnlineContinualTrainer(Trainer):
                         stage=self._step_1,
                         agent=self.agent,
                         buffer=self.buffer,
-                        buffer_glob=self.buffer_glob,
+                        buffer_glob=(
+                            self.buffer_glob if hasattr(self, "buffer_glob") else None
+                        ),
                     )
                 else:
                     self.logger.save_checkpoint(
@@ -818,13 +830,8 @@ class OnlineContinualTrainer(Trainer):
             self._step_2 += 1
             self._curr_step += 1
 
-    def train(self):
-        """Train a TD-MPC2 agent."""
-        assert self.cfg.multitask and self.cfg.task in {
-            "CW5",
-            "CW10",
-            "CW20",
-        }
+    def train_complete(self):
+
         # tasks here have been set to names of continual tasks
 
         for task in self.tasks:
@@ -853,6 +860,40 @@ class OnlineContinualTrainer(Trainer):
             # self.logger.log(final_eval_metrics, "eval")
 
         self.logger.finish(self.agent)
+
+    def train_reset_per_task(self):
+
+        for task in self.tasks:
+
+            print(
+                f"Starting task {self._curr_task_idx} ({task}), training for {self.cfg.s_steps} iterations..."
+            )
+
+            if self._curr_task_idx > 0:
+                self._reset_networks("all")
+                self._init_buffer()
+
+            self._curr_step = 0
+            self._train_single(task, self._curr_task_idx)
+
+            self._curr_task_idx += 1
+
+        self.logger.finish(self.agent)
+
+    def train(self):
+        """Train a TD-MPC2 agent."""
+        assert self.cfg.multitask and self.cfg.task in {
+            "CW5",
+            "CW10",
+            "CW20",
+        }
+        self.curr_exp = getattr(self.cfg, "continual_learning_exp", "complete")
+        print(f"Starting continual training experiment: {self.curr_exp}")
+        if self.curr_exp == "complete":
+            self.train_complete()
+        elif self.curr_exp == "reset_per_task":
+            self.train_reset_per_task()
+
         print("Continual training completed.")
 
 
