@@ -681,7 +681,7 @@ class OnlineContinualTrainer(Trainer):
             )
 
             # Update agent
-            if self._curr_step >= self.cfg.seed_steps:
+            if self._curr_step >= self.cfg.seed_steps and self._curr_step % getattr(self.cfg, "update_freq", 1) == 0:
                 if self._curr_step == self.cfg.seed_steps:
                     num_updates = self.cfg.seed_steps
                     print("Pretraining agent on seed data...")

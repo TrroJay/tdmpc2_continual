@@ -68,7 +68,7 @@ save_csv: true
 compile: false
 save_video: false
 save_agent: true
-seed: 1
+seed: 1337
 
 # convenience
 work_dir: ???
@@ -100,12 +100,13 @@ exp_name: Baseline_reset_per_task
 
 # general settings
 eval_episodes: 20
+update_freq: 10
 steps: 1_000_000 # fake
 buffer_size: 1 # fake
 
 # buffer settings
-s_buffer_size: 120_000
-s_steps: 10_0000 
+s_buffer_size: 1_200_000
+s_steps: 500_000 
 
 # single evaluation
 checkpoint: ???
