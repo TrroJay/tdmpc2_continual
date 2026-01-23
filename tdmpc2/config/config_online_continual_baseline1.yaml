@@ -100,7 +100,7 @@ exp_name: Baseline_reset_per_task
 
 # general settings
 eval_episodes: 20
-update_freq: 10
+update_freq: 5
 steps: 1_000_000 # fake
 buffer_size: 1 # fake
 

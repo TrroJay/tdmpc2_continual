@@ -544,6 +544,7 @@ class OnlineContinualTrainer(Trainer):
 
     def _reset_networks(self, mode="single"):
         if mode == "single":
+            # self.agent.model.reset_q_network()
             self.agent.model.set_pi_mode("single")
             self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="single")
@@ -686,7 +687,7 @@ class OnlineContinualTrainer(Trainer):
                     num_updates = self.cfg.seed_steps
                     print("Pretraining agent on seed data...")
                 else:
-                    num_updates = 1
+                    num_updates = getattr(self.cfg, "update_steps", 1)
                 for _ in range(num_updates):
                     _train_metrics = self.agent.update(self.buffer, mode="basic")
                     if (
@@ -820,13 +821,6 @@ class OnlineContinualTrainer(Trainer):
             # if self.cfg.use_dynamic_maintain:
             #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
-            # if (
-            #     self._curr_step % self.cfg.save_checkpoint_steps == 0
-            #     and self._curr_step > 0
-            # ):
-            #     self.logger.save_checkpoint(
-            #         stage=self._step_2, agent=self.agent, buffer=self.buffer
-            #     )
             self._step_2 += 1
             self._curr_step += 1
 

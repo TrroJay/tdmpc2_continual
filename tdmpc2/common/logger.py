@@ -175,23 +175,54 @@ class Logger:
     def model_dir(self):
         return self._model_dir
 
-    def save_agent(self, agent=None, identifier="final"):
-        if self._save_agent and agent:
-            fp = self._model_dir / f"{str(identifier)}.pt"
-            agent.save(fp)
-            if self._wandb:
-                artifact = self._wandb.Artifact(
-                    self._group + "-" + str(self._seed) + "-" + str(identifier),
-                    type="model",
-                )
-                artifact.add_file(fp)
-                # self._wandb.log_artifact(artifact)
+    def save_agent(self, agent=None, stage="final"):
+        checkpoint_dir = make_dir(self._log_dir / "checkpoints" / f"stage_{stage}")
 
-    def finish(self, agent=None):
+        if self._save_agent and agent is not None:
+            try:
+                agent_path = checkpoint_dir / f"agent_{stage}.pt"
+                agent.save(agent_path)
+                print(colored(f"Saved agent checkpoint to {agent_path}", "green"))
+
+            except Exception as e:
+                print(colored(f"Failed to save agent checkpoint: {e}", "red"))
+                
+    def save_buffer(self, buffer=None, buffer_glob=None, stage="final" ):
+        # Save buffer data
+        
+        checkpoint_dir = make_dir(self._log_dir / "checkpoints" / f"stage_{stage}")
+        
+        if self._save_buffer and buffer is not None:
+            try:
+                buffer_path = checkpoint_dir / f"buffer_{stage}.pt"
+                buffer.save_buffer(buffer_path, stage)
+                print(colored(f"Saved buffer to {buffer_path}", "green"))
+
+            except Exception as e:
+                print(colored(f"Failed to save buffer: {e}", "red"))
+
+        if self._save_buffer and buffer_glob is not None:
+            try:
+                buffer_glob_path = checkpoint_dir / f"glob_buffer_{stage}.pt"
+                buffer_glob.save_buffer(buffer_glob_path, stage)
+                print(
+                    colored(
+                        f"Saved global buffer to {buffer_glob_path}", "green"
+                    )
+                )
+
+            except Exception as e:
+                print(colored(f"Failed to save global buffer: {e}", "red"))
+
+    def finish(self, agent=None, buffer=None, buffer_glob=None):
         try:
-            self.save_agent(agent)
+            self.save_agent(agent,stage="final")
         except Exception as e:
             print(colored(f"Failed to save model: {e}", "red"))
+        try:
+            self.save_buffer(buffer, buffer_glob, stage="final")
+        except Exception as e:
+            print(colored(f"Failed to save buffer: {e}", "red"))
         if self._wandb:
             self._wandb.finish()
 
@@ -208,49 +239,10 @@ class Logger:
             print(colored("Checkpoint saving is disabled in config.", "yellow"))
             return
 
-        checkpoint_dir = make_dir(self._log_dir / "checkpoints" / f"stage_{stage}")
-
         # Save agent model parameters
-        if self._save_agent and agent is not None:
-            try:
-                agent_path = checkpoint_dir / f"agent_{stage}.pt"
-                agent.save(agent_path)
-                print(colored(f"Saved agent checkpoint to {agent_path}", "green"))
+        self.save_agent(agent, stage)
 
-                # Upload to wandb if enabled
-                if self._wandb:
-                    artifact = self._wandb.Artifact(
-                        f"{self._group}-{self._seed}-checkpoint-{stage}",
-                        type="checkpoint",
-                    )
-                    artifact.add_file(agent_path)
-                    # self._wandb.log_artifact(artifact)
-
-            except Exception as e:
-                print(colored(f"Failed to save agent checkpoint: {e}", "red"))
-
-        # Save buffer data
-        if self._save_buffer and buffer is not None:
-            try:
-                buffer_path = checkpoint_dir / f"buffer_{stage}.pt"
-                buffer.save_buffer(buffer_path, stage)
-                print(colored(f"Saved buffer checkpoint to {buffer_path}", "green"))
-
-            except Exception as e:
-                print(colored(f"Failed to save buffer checkpoint: {e}", "red"))
-
-        if self._save_buffer and buffer_glob is not None:
-            try:
-                buffer_glob_path = checkpoint_dir / f"glob_buffer_{stage}.pt"
-                buffer_glob.save_buffer(buffer_glob_path, stage)
-                print(
-                    colored(
-                        f"Saved global buffer checkpoint to {buffer_glob_path}", "green"
-                    )
-                )
-
-            except Exception as e:
-                print(colored(f"Failed to save global buffer checkpoint: {e}", "red"))
+        self.save_buffer(buffer, buffer_glob, stage)
 
         print(colored(f"Checkpoint saved for stage {stage}", "blue", attrs=["bold"]))
 

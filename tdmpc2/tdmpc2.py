@@ -55,7 +55,8 @@ class TDMPC2(torch.nn.Module):
             self.model._pi_glob.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True
         )
         self.model.eval()
-        self.scale = RunningScale(cfg)
+        self.scales = [RunningScale(cfg) for _ in range(len(cfg.tasks))]
+        # self.glob_scale = RunningScale(cfg)
         self.cfg.iterations += 2 * int(
             cfg.action_dim >= 20
         )  # Heuristic for large action spaces
@@ -67,8 +68,7 @@ class TDMPC2(torch.nn.Module):
             if self.cfg.multitask
             else self._get_discount(cfg.episode_length)
         )
-        # print("Episode length:", cfg.episode_length)
-        # print("Discount factor:", self.discount)
+
         self._prev_mean = torch.nn.Buffer(
             torch.zeros(self.cfg.horizon, self.cfg.action_dim, device=self.device)
         )
@@ -485,10 +485,16 @@ class TDMPC2(torch.nn.Module):
         """
         action, info = self.model.pi(zs, task)
         qs = self.model.Q(zs, action, task, return_type="avg", detach=True)
-        self.scale.update(
+        
+        # task_idx = int(task) if isinstance(task, (torch.Tensor, int, float)) else task
+
+        print("task",task)
+        print("task type",task.dtype)
+        # give per task a scale
+        self.scales[task].update(
             qs[0]
         )  # scale Q values according to tasks, use only real data
-        qs = self.scale(qs)
+        qs = self.scales[task](qs)
 
         # Loss is a weighted sum of Q-values
         rho = torch.pow(self.cfg.rho, torch.arange(len(qs), device=self.device))
@@ -690,10 +696,7 @@ class TDMPC2(torch.nn.Module):
         # Compute targets
         with torch.no_grad():
             # encode next observations (obs[1:])
-            if getattr(self.cfg, "use_frame_flow", False):
-                next_z = self.model.encode(obs[1:], task)
-            else:
-                next_z = self.model.encode(obs[1:], task)
+            next_z = self.model.encode(obs[1:], task)
             # compute td targets from 5 Q values
             td_targets = self._td_target(next_z, reward, terminated, task)
 
@@ -734,7 +737,7 @@ class TDMPC2(torch.nn.Module):
                 termination_pred = self.model.termination(
                     zs[1:], task, unnormalized=True
                 )
-
+                
             # Compute losses
             reward_loss, value_loss = 0, 0
             for t, (
@@ -777,6 +780,7 @@ class TDMPC2(torch.nn.Module):
                 self.cfg.consistency_coef * consistency_loss
                 + self.cfg.reward_coef * reward_loss
                 + self.cfg.termination_coef * termination_loss
+                + self.cfg.value_coef * value_loss
             )
 
         # Update model, scaler for autocast
@@ -798,7 +802,7 @@ class TDMPC2(torch.nn.Module):
         # pi_info = self.update_pi(zs.detach(), task)
 
         # # Update target Q-functions
-        # self.model.soft_update_target_Q()
+        self.model.soft_update_target_Q()
 
         # Return training statistics
         self.model.eval()

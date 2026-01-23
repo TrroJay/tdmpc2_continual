@@ -72,6 +72,9 @@ class WorldModel(nn.Module):
             "log_std_dif", torch.tensor(cfg.log_std_max) - self.log_std_min
         )
         self.init()
+        
+        self.episode_step = 0
+        self.pi_mode = "single"
 
     def init(self):
         # Create params
@@ -91,9 +94,6 @@ class WorldModel(nn.Module):
         self._detach_Qs.__dict__["params"] = self._detach_Qs_params
         delattr(self._target_Qs, "params")
         self._target_Qs.__dict__["params"] = self._target_Qs_params
-
-        self.episode_step = 0
-        self.pi_mode = "single"
 
     def __repr__(self):
         repr = "TD-MPC2 World Model\n"
@@ -152,6 +152,14 @@ class WorldModel(nn.Module):
         elif self.pi_mode == "glob":
             self._pi_glob.apply(init.weight_init)
             init.zero_([self._pi_glob[-1].weight])
+            
+    def reset_q_network(self):
+        """
+        reset_q network when entering a new task
+        """
+        self._Qs.apply(init.weight_init)
+        init.zero_([self._Qs.params["2", "weight"]])
+        self.init()
 
     def train(self, mode=True):
         """
@@ -318,15 +326,12 @@ class WorldModel(nn.Module):
         """
         next_z = self.next(z, action, task)
         next_z = next_z.squeeze(0)
-        # print("next_z shape:", next_z.shape)
         reward = self.reward(z, action, task)
         reward = math.decode_reward(reward, self.cfg)
         reward = reward.squeeze(0)
-        # print("reward shape:", reward.shape)
         info = TensorDict({"terminated": 0})
         self.episode_step += 1
         if self.episode_step == 100:
-            # print("reward shape:", reward.shape)
             self.episode_step = 0
             return next_z, reward, 1, info
         return next_z, reward, 0, info
