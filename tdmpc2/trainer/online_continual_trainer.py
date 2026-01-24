@@ -30,6 +30,8 @@ class OnlineContinualTrainer(Trainer):
         self.tasks = self.cfg.tasks
 
         self.num_samplers = self.cfg.num_samplers  # 假设 cfg.num_samplers 已定义
+        
+        self.device = torch.device("cuda:0")
 
         # todo: change agent to true agent with limited interation nums
         if getattr(self.cfg, "with_agent", False):
@@ -558,27 +560,36 @@ class OnlineContinualTrainer(Trainer):
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""
         if isinstance(obs, dict):
-            obs = TensorDict(obs, batch_size=(), device="cpu")
+            obs = TensorDict(obs, batch_size=(), device=self.device)
         else:
-            obs = obs.unsqueeze(0).cpu()
+            obs = obs.unsqueeze(0).to(self.device, non_blocking=True)
 
         if action is None:
-            action = torch.full_like(self.env.rand_act(), float("nan"))
+        # 使用 torch.full 而不是 full_like 配合 cpu 变量，直接在 GPU 上创建
+            action = torch.full(self.env.action_space.shape, float("nan"), device=self.device)
+        else:
+            action = action.to(self.device, non_blocking=True)
+            
         if reward is None:
-            reward = torch.tensor(float("nan"))
+            reward = torch.tensor(float("nan"), device=self.device)
+        elif not isinstance(reward, torch.Tensor):
+            reward = torch.tensor(reward, dtype=torch.float32, device=self.device)
+        else:
+            reward = reward.to(self.device, non_blocking=True)
+            
         if terminated is None:
-            terminated = torch.tensor(float("nan"))
+            terminated = torch.tensor(float("nan"), device=self.device)
+        elif not isinstance(terminated, torch.Tensor):
+            terminated = torch.tensor(terminated, dtype=torch.float32, device=self.device)
+        else:
+            terminated = terminated.to(self.device, non_blocking=True)
 
-        action = action.cpu()
-        reward = reward.cpu()
-        terminated = terminated.cpu()
-
-        # 新增：处理 task 字段
         if task is None:
-            task = torch.tensor(0, dtype=torch.long)
+            task = torch.tensor(0, dtype=torch.long, device=self.device)
         elif not isinstance(task, torch.Tensor):
-            task = torch.tensor(task, dtype=torch.long)
-        task = task.cpu()
+            task = torch.tensor(task, dtype=torch.long, device=self.device)
+        else:
+            task = task.to(self.device, non_blocking=True)
 
         td = TensorDict(
             obs=obs,
@@ -587,6 +598,7 @@ class OnlineContinualTrainer(Trainer):
             terminated=terminated.unsqueeze(0),
             task=task.unsqueeze(0),  # 将 task 加入 TensorDict
             batch_size=(1,),
+            device=self.device
         )
         return td
 
@@ -596,10 +608,10 @@ class OnlineContinualTrainer(Trainer):
         (
             train_metrics_single,
             train_metrics_all,
-            dynamic_maintain_metrics,
+            # dynamic_maintain_metrics,
             done,
             eval_next,
-        ) = ({}, {}, {}, True, False)
+        ) = ({}, {}, True, False)
         while self._curr_step < self.cfg.s_steps:  # the interation steps
 
             # Evaluate agent periodically
@@ -651,14 +663,14 @@ class OnlineContinualTrainer(Trainer):
                     self.logger.log(train_metrics_single, "train")
                     self.logger.log(train_metrics_all, "train")
 
-                    if (
-                        getattr(self.cfg, "use_dynamic_maintain", False)
-                        and task_idx > 0
-                    ):
-                        dynamic_maintain_metrics.update(
-                            self.common_metrics(mode="single_all")
-                        )
-                        self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
+                    # if (
+                    #     getattr(self.cfg, "use_dynamic_maintain", False)
+                    #     and task_idx > 0
+                    # ):
+                    #     dynamic_maintain_metrics.update(
+                    #         self.common_metrics(mode="single_all")
+                    #     )
+                    #     self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
 
                     # add tds to replay buffer
                     self._ep_idx_1 = self.buffer.add(torch.cat(self._tds))
@@ -689,18 +701,25 @@ class OnlineContinualTrainer(Trainer):
                 else:
                     num_updates = getattr(self.cfg, "update_steps", 1)
                 for _ in range(num_updates):
-                    _train_metrics = self.agent.update(self.buffer, mode="basic")
                     if (
                         getattr(self.cfg, "use_dynamic_maintain", False)
                         and task_idx > 0
                     ):
-                        _dynamic_maintain_metrics = self.agent.update(
-                            self.buffer_glob, mode="dynamic_maintain"
-                        )
+                        _train_metrics = self.agent.update(self.buffer,self.buffer_glob, mode="dynamic_maintain")
+                    else:
+                        _train_metrics = self.agent.update(self.buffer, mode="basic")
+                    # if (
+                    #     getattr(self.cfg, "use_dynamic_maintain", False)
+                    #     and task_idx > 0
+                    # ):
+                    #     _dynamic_maintain_metrics = self.agent.update(
+                    #         self.buffer_glob, mode="dynamic_maintain"
+                    #     )
                 # todo:
                 train_metrics_all.update(_train_metrics)
-                if getattr(self.cfg, "use_dynamic_maintain", False) and task_idx > 0:
-                    dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
+                
+                # if getattr(self.cfg, "use_dynamic_maintain", False) and task_idx > 0:
+                #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             # Save checkpoint periodically, Save only when training single policy
             if (
@@ -810,16 +829,8 @@ class OnlineContinualTrainer(Trainer):
                     _train_metrics = self.agent.virtual_update(
                         self.buffer_glob, self.buffer_synthetic
                     )
-                    # if self.cfg.use_dynamic_maintain:
-                    #     _dynamic_maintain_metrics = self.agent.update(
-                    #         self.buffer_global, mode="dynamic_maintain"
-                    #     )
 
                 train_metrics.update(_train_metrics)
-
-            # todo:
-            # if self.cfg.use_dynamic_maintain:
-            #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             self._step_2 += 1
             self._curr_step += 1

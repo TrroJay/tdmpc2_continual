@@ -315,7 +315,7 @@ class WorldModel(nn.Module):
             return out
 
         qidx = torch.randperm(self.cfg.num_q, device=out.device)[:2]
-        Q = math.two_hot_inv(out[qidx], self.cfg)
+        Q = math.two_hot_inv(out[qidx], self.cfg) # num_bins -> 1
         if return_type == "min":
             return Q.min(0).values
         return Q.sum(0) / 2

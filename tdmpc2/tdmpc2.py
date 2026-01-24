@@ -2,7 +2,7 @@ import torch
 import torch.nn.functional as F
 
 from common import math
-from common.scale import RunningScale
+from common.scale import RunningScale, MultiTaskRunningScale
 from common.world_model import WorldModel
 from common.layers import api_model_conversion
 from tensordict import TensorDict
@@ -55,7 +55,9 @@ class TDMPC2(torch.nn.Module):
             self.model._pi_glob.parameters(), lr=self.cfg.lr, eps=1e-5, capturable=True
         )
         self.model.eval()
-        self.scales = [RunningScale(cfg) for _ in range(len(cfg.tasks))]
+        
+        self.scale = MultiTaskRunningScale(cfg)
+
         # self.glob_scale = RunningScale(cfg)
         self.cfg.iterations += 2 * int(
             cfg.action_dim >= 20
@@ -332,16 +334,17 @@ class TDMPC2(torch.nn.Module):
         termination = torch.zeros(
             self.cfg.num_samples, 1, dtype=torch.float32, device=z.device
         )
+        if self.cfg.multitask:
+        # 确保 task 是 tensor，只查询一次
+            task_tensor = task if isinstance(task, torch.Tensor) else torch.tensor([task], device=z.device)
+            discount_step = self.discount[task_tensor]
+        else:
+            discount_step = self.discount
         for t in range(self.cfg.horizon):
             reward = math.two_hot_inv(self.model.reward(z, actions[t], task), self.cfg)
             z = self.model.next(z, actions[t], task)
             G = G + discount * (1 - termination) * reward
-            discount_update = (
-                self.discount[torch.tensor(task)]
-                if self.cfg.multitask
-                else self.discount
-            )
-            discount = discount * discount_update
+            discount = discount * discount_step
             if self.cfg.episodic:
                 termination = torch.clip(
                     termination + (self.model.termination(z, task) > 0.5).float(),
@@ -485,16 +488,11 @@ class TDMPC2(torch.nn.Module):
         """
         action, info = self.model.pi(zs, task)
         qs = self.model.Q(zs, action, task, return_type="avg", detach=True)
-        
-        # task_idx = int(task) if isinstance(task, (torch.Tensor, int, float)) else task
 
-        print("task",task)
-        print("task type",task.dtype)
-        # give per task a scale
-        self.scales[task].update(
-            qs[0]
+        self.scale.update(
+            qs[0],task
         )  # scale Q values according to tasks, use only real data
-        qs = self.scales[task](qs)
+        qs = self.scale(qs,task)
 
         # Loss is a weighted sum of Q-values
         rho = torch.pow(self.cfg.rho, torch.arange(len(qs), device=self.device))
@@ -545,10 +543,11 @@ class TDMPC2(torch.nn.Module):
         )
         return reward + discount * (1 - terminated) * self.model.Q(
             next_z, action, task, return_type="min", target=True
-        )
+        ) # (Horizon, Batch, 1)
 
-    def _update(self, obs, action, reward, terminated, task=None):
+    def _update(self, obs, action, reward, terminated, task=None, pi_batch_size=None):
         # Compute targets
+        
         with torch.no_grad():
 
             next_z = self.model.encode(obs[1:], task)
@@ -561,6 +560,7 @@ class TDMPC2(torch.nn.Module):
         # Latent rollout
 
         with autocast(device_type=self.device.type):
+
             # note: task_emb is not included here
             zs = torch.empty(
                 self.cfg.horizon + 1,  # horizon = 3
@@ -568,10 +568,7 @@ class TDMPC2(torch.nn.Module):
                 self.cfg.latent_dim,  # latent_dim = 512
                 device=self.device,
             )
-            if getattr(self.cfg, "use_frame_flow", False):
-                z = self.model.encode(obs[0], task)
-            else:
-                z = self.model.encode(obs[0], task)
+            z = self.model.encode(obs[0], task)
             zs[0] = z
             consistency_loss = 0
             for t, (_action, _next_z) in enumerate(
@@ -592,38 +589,76 @@ class TDMPC2(torch.nn.Module):
                 termination_pred = self.model.termination(
                     zs[1:], task, unnormalized=True
                 )
+                
+            H = self.cfg.horizon
+            rho = torch.pow(self.cfg.rho, torch.arange(H, device=self.device))
 
-            # Compute losses
-            reward_loss, value_loss = 0, 0
-            for t, (
-                rew_pred_unbind,
-                rew_unbind,
-                td_targets_unbind,
-                qs_unbind,
-            ) in enumerate(
-                zip(
-                    reward_preds.unbind(0),
-                    reward.unbind(0),
-                    td_targets.unbind(0),
-                    qs.unbind(1),
-                )
-            ):
-                reward_loss = (
-                    reward_loss
-                    + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean()
-                    * self.cfg.rho**t
-                )
-                for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
-                    value_loss = (
-                        value_loss
-                        + math.soft_ce(
-                            qs_unbind_unbind, td_targets_unbind, self.cfg
-                        ).mean()
-                        * self.cfg.rho**t
-                    )
+            # 2. 预测值展开
+            # reward_preds: (H, B, C), reward: (H, B)
+            # qs: (num_q, H, B, C), td_targets: (H, B)
+            
+            # --- 优化：Reward Loss 向量化 ---
+            # 将 H 和 B 维度合并，一次性计算全量数据的 SoftCE
+            reward_loss_all = math.soft_ce(
+                reward_preds.flatten(0, 1), # (H*B, C)
+                reward.flatten(0, 1),       # (H*B)
+                self.cfg
+            ).view(H, -1)                   # 还原回 (H, B)
+            
+            # 对 B 维度求均值，再与 rho 向量进行点积
+            reward_loss = (reward_loss_all.mean(dim=1) * rho).mean()
+
+            # --- 优化：Value Loss 向量化 ---
+            num_q = self.cfg.num_q
+            # 将所有 Q 网络的预测展平 (num_q * H * B, C)
+            qs_flat = qs.flatten(0, 2) 
+            
+            # 将 TD 目标也对应的展开 (num_q * H * B, C)
+            # 先在第 0 维增加一维并扩展 num_q 次，然后展平
+            num_q, H, B, _ = qs.shape
+            target_flat = td_targets.unsqueeze(0).expand(num_q, H, B, -1).flatten(0, 2) 
+            # fratten from (num_q, H, B, 1) to (num_q*H*B, 1)
+            
+            value_loss_all = math.soft_ce(
+                qs_flat, 
+                target_flat, 
+                self.cfg
+            ).view(num_q, H, -1)           # 还原为 (num_q, H, B)
+            
+            # 先对 B 维度和 num_q 维度求均值，最后加权 rho
+            value_loss = (value_loss_all.mean(dim=(0, 2)) * rho).mean()
+
+            # # Compute losses
+            # reward_loss, value_loss = 0, 0
+            # for t, (
+            #     rew_pred_unbind,
+            #     rew_unbind,
+            #     td_targets_unbind,
+            #     qs_unbind,
+            # ) in enumerate(
+            #     zip(
+            #         reward_preds.unbind(0),
+            #         reward.unbind(0),
+            #         td_targets.unbind(0),
+            #         qs.unbind(1),
+            #     )
+            # ):
+            #     reward_loss = (
+            #         reward_loss
+            #         + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean()
+            #         * self.cfg.rho**t
+            #     )
+            #     for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
+            #         value_loss = (
+            #             value_loss
+            #             + math.soft_ce(
+            #                 qs_unbind_unbind, td_targets_unbind, self.cfg
+            #             ).mean()
+            #             * self.cfg.rho**t
+            #         )
 
             consistency_loss = consistency_loss / self.cfg.horizon
-            reward_loss = reward_loss / self.cfg.horizon
+            # reward_loss = reward_loss / self.cfg.horizon
             if self.cfg.episodic:
                 termination_loss = F.binary_cross_entropy_with_logits(
                     termination_pred, terminated
@@ -654,7 +689,13 @@ class TDMPC2(torch.nn.Module):
         self.optim.zero_grad(set_to_none=True)
 
         # Update policy
-        pi_info = self.update_pi(zs.detach(), task)
+        zs_pi = zs.detach()
+        task_pi = task
+        if pi_batch_size is not None:
+            zs_pi = zs_pi[:, :pi_batch_size]
+            if task_pi is not None:
+                task_pi = task_pi[:pi_batch_size]
+        pi_info = self.update_pi(zs_pi, task_pi)
 
         # Update target Q-functions
         self.model.soft_update_target_Q()
@@ -681,149 +722,6 @@ class TDMPC2(torch.nn.Module):
 
         return info.detach().mean()
 
-    def _update_dynamic(self, obs, action, reward, terminated, task=None):
-        """
-        _update_dynamic
-                Bind pi & Q network update for dynamic maintain
-        Args:
-                obs (torch.Tensor): Observations.
-                action (torch.Tensor): Actions.
-                reward (torch.Tensor): Rewards.
-                terminated (torch.Tensor): Termination signals.
-                task (torch.Tensor): Task index (only used for multi-task experiments).
-        Returns:
-        """
-        # Compute targets
-        with torch.no_grad():
-            # encode next observations (obs[1:])
-            next_z = self.model.encode(obs[1:], task)
-            # compute td targets from 5 Q values
-            td_targets = self._td_target(next_z, reward, terminated, task)
-
-        # Prepare for update
-        self.model.train()
-
-        # Latent rollout
-
-        with autocast(device_type=self.device.type):
-            # note: task_emb is not included here
-            zs = torch.empty(
-                self.cfg.horizon + 1,  # horizon = 3
-                self.cfg.batch_size,
-                self.cfg.latent_dim,  # latent_dim = 512
-                device=self.device,
-            )
-            if getattr(self.cfg, "use_frame_flow", False):
-                z = self.model.encode(obs[0], task)
-            else:
-                z = self.model.encode(obs[0], task)
-            zs[0] = z
-            consistency_loss = 0
-            for t, (_action, _next_z) in enumerate(
-                zip(action.unbind(0), next_z.unbind(0))
-            ):
-                z = self.model.next(z, _action, task)
-                consistency_loss = (
-                    consistency_loss + F.mse_loss(z, _next_z) * self.cfg.rho**t
-                )
-                zs[t + 1] = z
-
-            # Predictions
-            _zs = zs[:-1]
-            # return all Q values for value loss computation
-            qs = self.model.Q(_zs, action, task, return_type="all")
-            reward_preds = self.model.reward(_zs, action, task)
-            if self.cfg.episodic:
-                termination_pred = self.model.termination(
-                    zs[1:], task, unnormalized=True
-                )
-                
-            # Compute losses
-            reward_loss, value_loss = 0, 0
-            for t, (
-                rew_pred_unbind,
-                rew_unbind,
-                td_targets_unbind,
-                qs_unbind,
-            ) in enumerate(
-                zip(
-                    reward_preds.unbind(0),
-                    reward.unbind(0),
-                    td_targets.unbind(0),
-                    qs.unbind(1),
-                )
-            ):
-                reward_loss = (
-                    reward_loss
-                    + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean()
-                    * self.cfg.rho**t
-                )
-                for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
-                    value_loss = (
-                        value_loss
-                        + math.soft_ce(
-                            qs_unbind_unbind, td_targets_unbind, self.cfg
-                        ).mean()
-                        * self.cfg.rho**t
-                    )
-
-            consistency_loss = consistency_loss / self.cfg.horizon
-            reward_loss = reward_loss / self.cfg.horizon
-            if self.cfg.episodic:
-                termination_loss = F.binary_cross_entropy_with_logits(
-                    termination_pred, terminated
-                )
-            else:
-                termination_loss = 0.0
-            value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
-            total_loss = (
-                self.cfg.consistency_coef * consistency_loss
-                + self.cfg.reward_coef * reward_loss
-                + self.cfg.termination_coef * termination_loss
-                + self.cfg.value_coef * value_loss
-            )
-
-        # Update model, scaler for autocast
-        # total_loss.backward()
-        self.scaler.scale(total_loss).backward()
-        self.scaler.unscale_(self.optim)
-
-        grad_norm = torch.nn.utils.clip_grad_norm_(
-            self.model.parameters(), self.cfg.grad_clip_norm
-        )
-
-        # self.optim.step()
-        self.scaler.step(self.optim)
-        self.scaler.update()
-
-        self.optim.zero_grad(set_to_none=True)
-
-        # # Update policy
-        # pi_info = self.update_pi(zs.detach(), task)
-
-        # # Update target Q-functions
-        self.model.soft_update_target_Q()
-
-        # Return training statistics
-        self.model.eval()
-        info = TensorDict(
-            {
-                "consistency_loss": consistency_loss,
-                "reward_loss": reward_loss,  # reward prediction loss
-                "value_loss": value_loss,  # Q value loss
-                "termination_loss": termination_loss,
-                "total_loss": total_loss,
-                "grad_norm": grad_norm,
-            }
-        )
-        if self.cfg.episodic:
-            info.update(
-                math.termination_statistics(
-                    torch.sigmoid(termination_pred[-1]), terminated[-1]
-                )
-            )
-
-        return info.detach().mean()
 
     def _virtual_update(self, obs_z, action, reward, terminated, task=None):
         # obs: [horizon+1, batch_size, obs_dim]
@@ -973,7 +871,7 @@ class TDMPC2(torch.nn.Module):
 
         return info.detach().mean()
 
-    def update(self, buffer, mode="basic"):
+    def update(self, buffer, buffer_glob=None, mode="basic"):
         """
         Main update function. Corresponds to one iteration of model learning.
 
@@ -984,14 +882,46 @@ class TDMPC2(torch.nn.Module):
                 dict: Dictionary of training statistics.
         """
         obs, action, reward, terminated, task = buffer.sample()
+
+        pi_batch_size = None
+        if mode == "dynamic_maintain" and buffer_glob is not None:
+            batch_size = self.cfg.batch_size
+            ratio_mix = getattr(self.cfg, "ratio_mix", 0.5)
+            n_glob = int(batch_size * ratio_mix)
+            n_curr = batch_size - n_glob
+
+            # Slice current
+            obs = obs[:, :n_curr]
+            action = action[:, :n_curr]
+            reward = reward[:, :n_curr]
+            terminated = terminated[:, :n_curr]
+            if task is not None:
+                task = task[:n_curr]
+
+            # Sample global
+            obs_g, action_g, reward_g, terminated_g, task_g = buffer_glob.sample()
+
+            # Slice global and Concat
+            obs = torch.cat([obs, obs_g[:, :n_glob]], dim=1)
+            action = torch.cat([action, action_g[:, :n_glob]], dim=1)
+            reward = torch.cat([reward, reward_g[:, :n_glob]], dim=1)
+            terminated = torch.cat([terminated, terminated_g[:, :n_glob]], dim=1)
+            if task is not None and task_g is not None:
+                task = torch.cat([task, task_g[:n_glob]], dim=0)
+            elif task is None and task_g is not None:
+                # Assuming task is required if one buffer has it
+                pass
+
+            pi_batch_size = n_curr
+
         kwargs = {}
         if task is not None:
             kwargs["task"] = task
+        if pi_batch_size is not None:
+            kwargs["pi_batch_size"] = pi_batch_size
+
         torch.compiler.cudagraph_mark_step_begin()
-        if mode == "basic":
-            return self._update(obs, action, reward, terminated, **kwargs)
-        elif mode == "dynamic_maintain":
-            return self._update_dynamic(obs, action, reward, terminated, **kwargs)
+        return self._update(obs, action, reward, terminated, **kwargs)
 
     def virtual_update(self, buffer, buffer_synthetic=None):
         """
@@ -1153,3 +1083,148 @@ class TDMPC2(torch.nn.Module):
         print(traj_value.shape)
 
         return traj_value.cpu()
+    
+
+    def _update_dynamic(self, obs, action, reward, terminated, task=None):
+        """
+        _update_dynamic
+                Bind pi & Q network update for dynamic maintain
+        Args:
+                obs (torch.Tensor): Observations.
+                action (torch.Tensor): Actions.
+                reward (torch.Tensor): Rewards.
+                terminated (torch.Tensor): Termination signals.
+                task (torch.Tensor): Task index (only used for multi-task experiments).
+        Returns:
+        """
+        # Compute targets
+        with torch.no_grad():
+            # encode next observations (obs[1:])
+            next_z = self.model.encode(obs[1:], task)
+            # compute td targets from 5 Q values
+            td_targets = self._td_target(next_z, reward, terminated, task)
+
+        # Prepare for update
+        self.model.train()
+
+        # Latent rollout
+
+        with autocast(device_type=self.device.type):
+            # note: task_emb is not included here
+            zs = torch.empty(
+                self.cfg.horizon + 1,  # horizon = 3
+                self.cfg.batch_size,
+                self.cfg.latent_dim,  # latent_dim = 512
+                device=self.device,
+            )
+            if getattr(self.cfg, "use_frame_flow", False):
+                z = self.model.encode(obs[0], task)
+            else:
+                z = self.model.encode(obs[0], task)
+            zs[0] = z
+            consistency_loss = 0
+            for t, (_action, _next_z) in enumerate(
+                zip(action.unbind(0), next_z.unbind(0))
+            ):
+                z = self.model.next(z, _action, task)
+                consistency_loss = (
+                    consistency_loss + F.mse_loss(z, _next_z) * self.cfg.rho**t
+                )
+                zs[t + 1] = z
+
+            # Predictions
+            _zs = zs[:-1]
+            # return all Q values for value loss computation
+            qs = self.model.Q(_zs, action, task, return_type="all")
+            reward_preds = self.model.reward(_zs, action, task)
+            if self.cfg.episodic:
+                termination_pred = self.model.termination(
+                    zs[1:], task, unnormalized=True
+                )
+                
+            # Compute losses
+            reward_loss, value_loss = 0, 0
+            for t, (
+                rew_pred_unbind,
+                rew_unbind,
+                td_targets_unbind,
+                qs_unbind,
+            ) in enumerate(
+                zip(
+                    reward_preds.unbind(0),
+                    reward.unbind(0),
+                    td_targets.unbind(0),
+                    qs.unbind(1),
+                )
+            ):
+                reward_loss = (
+                    reward_loss
+                    + math.soft_ce(rew_pred_unbind, rew_unbind, self.cfg).mean()
+                    * self.cfg.rho**t
+                )
+                for _, qs_unbind_unbind in enumerate(qs_unbind.unbind(0)):
+                    value_loss = (
+                        value_loss
+                        + math.soft_ce(
+                            qs_unbind_unbind, td_targets_unbind, self.cfg
+                        ).mean()
+                        * self.cfg.rho**t
+                    )
+
+            consistency_loss = consistency_loss / self.cfg.horizon
+            reward_loss = reward_loss / self.cfg.horizon
+            if self.cfg.episodic:
+                termination_loss = F.binary_cross_entropy_with_logits(
+                    termination_pred, terminated
+                )
+            else:
+                termination_loss = 0.0
+            value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
+            total_loss = (
+                self.cfg.consistency_coef * consistency_loss
+                + self.cfg.reward_coef * reward_loss
+                + self.cfg.termination_coef * termination_loss
+                + self.cfg.value_coef * value_loss
+            )
+
+        # Update model, scaler for autocast
+        # total_loss.backward()
+        self.scaler.scale(total_loss).backward()
+        self.scaler.unscale_(self.optim)
+
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            self.model.parameters(), self.cfg.grad_clip_norm
+        )
+
+        # self.optim.step()
+        self.scaler.step(self.optim)
+        self.scaler.update()
+
+        self.optim.zero_grad(set_to_none=True)
+
+        # # Update policy
+        # pi_info = self.update_pi(zs.detach(), task)
+
+        # # Update target Q-functions
+        self.model.soft_update_target_Q()
+
+        # Return training statistics
+        self.model.eval()
+        info = TensorDict(
+            {
+                "consistency_loss": consistency_loss,
+                "reward_loss": reward_loss,  # reward prediction loss
+                "value_loss": value_loss,  # Q value loss
+                "termination_loss": termination_loss,
+                "total_loss": total_loss,
+                "grad_norm": grad_norm,
+            }
+        )
+        if self.cfg.episodic:
+            info.update(
+                math.termination_statistics(
+                    torch.sigmoid(termination_pred[-1]), terminated[-1]
+                )
+            )
+
+        return info.detach().mean()

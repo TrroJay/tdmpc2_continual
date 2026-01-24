@@ -97,6 +97,8 @@ class MultiTaskRunningScale(torch.nn.Module):
             x (torch.Tensor): Q 值, 形状 (ensemble, batch, 1) 或 (batch, 1)
             task (torch.Tensor): 任务索引, 形状 (batch,)
         """
+        if x.ndim == 3:
+            x = x.mean(0)
             
         unique_tasks = task.unique()
         for t in unique_tasks:
@@ -119,7 +121,7 @@ class MultiTaskRunningScale(torch.nn.Module):
             
         selected_scales = self.value.data[task]
         
-        # 调整形状以便广播: (1, batch, 1)
+        # shape of x: (num_q, batch, 1)
         return x / selected_scales.view(1, -1, 1)
 
     def __repr__(self):

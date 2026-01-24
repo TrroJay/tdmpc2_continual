@@ -94,11 +94,11 @@ bin_size: ???
 # continual learning
 continual_learning: true
 continual_learning_exp: complete
-exp_name: Update_Freq_test
+exp_name: Update_Freq_Steps
 
 # general settings
 eval_episodes: 20
-update_freq: 10
+update_freq: 1
 update_steps: 10
 
 steps: 1_000_000 # fake

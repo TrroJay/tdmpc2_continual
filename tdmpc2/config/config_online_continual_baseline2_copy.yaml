@@ -126,7 +126,7 @@ use_dynamic_maintain: true
 # virtual learning
 online_virtual_learning: true
 synthetic_buffer_size: 1_200_000
-virtual_sample_freq: 50_000
+virtual_sample_freq: 500
 real_data_ratio: 1
 
 # episode selection
