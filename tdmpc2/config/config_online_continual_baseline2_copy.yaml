@@ -108,7 +108,7 @@ buffer_size: 1 # fake
 # buffer settings
 use_glob_buffer: true
 glob_buffer_size: 1_200_000
-glob_steps: 200 # todo: set according to total steps
+glob_steps: 1_200 # todo: set according to total steps
 s_buffer_size: 120_000
 s_steps: 1_200 
 
@@ -126,7 +126,7 @@ use_dynamic_maintain: true
 # virtual learning
 online_virtual_learning: true
 synthetic_buffer_size: 1_200_000
-virtual_sample_freq: 500
+virtual_sample_freq: 1
 real_data_ratio: 1
 
 # episode selection

@@ -551,8 +551,8 @@ class OnlineContinualTrainer(Trainer):
             self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="single")
         elif mode == "glob":
-            self.agent.model.set_pi_mode("glob")
-            self.agent.model.reset_pi_network()
+            # self.agent.model.set_pi_mode("glob")
+            # self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="glob")
         elif mode == "all":
             self.agent = self.agent.__class__(self.cfg)
