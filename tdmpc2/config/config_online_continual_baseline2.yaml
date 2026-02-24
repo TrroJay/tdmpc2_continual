@@ -94,12 +94,12 @@ bin_size: ???
 # continual learning
 continual_learning: true
 continual_learning_exp: complete
-exp_name: Complete_1
+exp_name: Complete_2
 
 # general settings
 eval_episodes: 20
 update_freq: 1
-update_steps: 1
+update_steps: 2
 
 steps: 1_000_000 # fake
 buffer_size: 1 # fake

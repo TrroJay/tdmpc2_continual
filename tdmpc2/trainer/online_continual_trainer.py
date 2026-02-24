@@ -759,7 +759,7 @@ class OnlineContinualTrainer(Trainer):
 
                 self.logger.log(eval_metrics, "glob_eval")
 
-            if self._curr_step % self.cfg.virtual_sample_freq == 0:
+            if self._curr_step % self.cfg.virtual_sample_freq == 0 or self._curr_step < self.cfg.seed_steps:
                 # Reset environment
                 if done:
 

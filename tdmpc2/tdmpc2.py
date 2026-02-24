@@ -753,7 +753,7 @@ class TDMPC2(torch.nn.Module):
                     _zs = zs[:-1]
 
                     # Q-function update
-                    qs = self.model.Q(_zs, action, task, return_type="all")
+                qs = self.model.Q(_zs, action, task, return_type="all")
 
                 # Compute other losses for monitoring (no grad)
                 with torch.no_grad():
@@ -775,20 +775,7 @@ class TDMPC2(torch.nn.Module):
                     
                     reward_loss = (reward_loss_all.mean(dim=1) * rho).mean()
 
-                    num_q = self.cfg.num_q
-                    qs_flat = qs.flatten(0, 2) 
-
-                    num_q, H, B, _ = qs.shape
-                    target_flat = td_targets.unsqueeze(0).expand(num_q, H, B, -1).flatten(0, 2) 
-                    # fratten from (num_q, H, B, 1) to (num_q*H*B, 1)
                     
-                    value_loss_all = math.soft_ce(
-                        qs_flat, 
-                        target_flat, 
-                        self.cfg
-                    ).view(num_q, H, -1)           # 还原为 (num_q, H, B)
-                    
-                    value_loss = (value_loss_all.mean(dim=(0, 2)) * rho).mean()
 
                     consistency_loss = consistency_loss / self.cfg.horizon
                     if self.cfg.episodic:
@@ -797,25 +784,39 @@ class TDMPC2(torch.nn.Module):
                         )
                     else:
                         termination_loss = 0.0
+                
+                num_q = self.cfg.num_q
+                qs_flat = qs.flatten(0, 2) 
 
-                value_loss = value_loss / (self.cfg.horizon * self.cfg.num_q)
+                num_q, H, B, _ = qs.shape
+                target_flat = td_targets.unsqueeze(0).expand(num_q, H, B, -1).flatten(0, 2) 
+                # fratten from (num_q, H, B, 1) to (num_q*H*B, 1)
+                
+                value_loss_all = math.soft_ce(
+                    qs_flat, 
+                    target_flat, 
+                    self.cfg
+                ).view(num_q, H, -1)           # 还原为 (num_q, H, B)
+                
+                value_loss = (value_loss_all.mean(dim=(0, 2)) * rho).mean()
+
                 total_loss = self.cfg.value_coef * value_loss
 
             # Update Q
-            # self.scaler.scale(total_loss).backward()
-            # self.scaler.unscale_(self.optim)
-            # grad_norm = torch.nn.utils.clip_grad_norm_(
-            #     self.model.parameters(), self.cfg.grad_clip_norm
-            # )
-            # self.scaler.step(self.optim)
-            # self.scaler.update()
+            self.scaler.scale(total_loss).backward()
+            self.scaler.unscale_(self.optim)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                self.model.parameters(), self.cfg.grad_clip_norm
+            )
+            self.scaler.step(self.optim)
+            self.scaler.update()
             self.optim.zero_grad(set_to_none=True)
 
             # Update Policy
             pi_info = self.update_pi(zs.detach(), task)
 
             # Update target Q-functions
-            # self.model.soft_update_target_Q()
+            self.model.soft_update_target_Q()
 
         finally:
             # Unfreeze
