@@ -88,6 +88,10 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
     elif getattr(cfg, "online_virtual_learning", False):
         cfg.multitask = True
 
+    # Backward-compatible switch: default keeps previous behavior.
+    if not hasattr(cfg, "use_task_embedding"):
+        cfg.use_task_embedding = True
+
     # task embeddings dimension
     if cfg.multitask:
         cfg.task_title = cfg.task.upper()
@@ -95,6 +99,8 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
         cfg.task_dim = (
             96 if cfg.task == "mt80" or cfg.get("model_size", 5) in {1, 317} else 64
         )
+        if not cfg.use_task_embedding:
+            cfg.task_dim = 0
     else:
         cfg.task_dim = 0
 

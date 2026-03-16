@@ -127,7 +127,12 @@ class Logger:
         self._save_buffer = cfg.save_buffer
         self._group = cfg_to_group(cfg)
         self._seed = cfg.seed
+        self.cfg = cfg
         self._eval = []
+        self._continual_eval_rows = []
+        self._continual_eval_path = self._log_dir / "continual_eval.csv"
+        self._continual_metrics_path = self._log_dir / "continual_metrics.csv"
+        self._continual_per_task_metrics_path = self._log_dir / "continual_metrics_per_task.csv"
         print_run(cfg)
         self.project = cfg.get("wandb_project", "none")
         self.entity = cfg.get("wandb_entity", "none")
@@ -166,6 +171,265 @@ class Logger:
         self._video = (
             VideoRecorder(cfg, self._wandb) if self._wandb and cfg.save_video else None
         )
+
+    @staticmethod
+    def _to_scalar(value):
+        if value is None:
+            return np.nan
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            return float(value)
+        if hasattr(value, "item"):
+            try:
+                return float(value.item())
+            except Exception:
+                pass
+        try:
+            return float(value)
+        except Exception:
+            return np.nan
+
+    
+    
+    @staticmethod
+    def _safe_nanmean(values):
+        arr = np.asarray(list(values), dtype=np.float64)
+        if arr.size == 0 or np.all(np.isnan(arr)):
+            return np.nan
+        return float(np.nanmean(arr))
+
+    def log_continual_eval_snapshot(self, eval_metrics, x, active_env, phase="eval", tasks=None):
+        """Save dense eval snapshots for continual metrics computed after training."""
+        if eval_metrics is None:
+            return
+
+        tasks = tasks or list(getattr(self.cfg, "tasks", []))
+        if len(tasks) == 0:
+            return
+
+        row = {
+            "x": int(self._to_scalar(x)) if np.isfinite(self._to_scalar(x)) else len(self._continual_eval_rows),
+            "train/active_env": int(self._to_scalar(active_env))
+            if np.isfinite(self._to_scalar(active_env))
+            else -1,
+            "phase": phase,
+            "experiment_id": int(self._seed),
+            "steps_per_task": int(getattr(self.cfg, "s_steps", 0)),
+        }
+
+        if "step" in eval_metrics:
+            step_val = self._to_scalar(eval_metrics["step"])
+            if np.isfinite(step_val):
+                row["step"] = int(step_val)
+
+        task_name_counts = {}
+        for task_name in tasks:
+            task_name_counts[task_name] = task_name_counts.get(task_name, 0) + 1
+
+        for task_idx, task in enumerate(tasks):
+            success_key_idx = f"episode_success_t{task_idx}+{task}"
+            reward_key_idx = f"episode_reward_t{task_idx}+{task}"
+
+            if success_key_idx in eval_metrics:
+                success_val = eval_metrics.get(success_key_idx, np.nan)
+            elif task_name_counts.get(task, 0) == 1:
+                success_val = eval_metrics.get(f"episode_success+{task}", np.nan)
+            else:
+                success_val = np.nan
+
+            if reward_key_idx in eval_metrics:
+                reward_val = eval_metrics.get(reward_key_idx, np.nan)
+            elif task_name_counts.get(task, 0) == 1:
+                reward_val = eval_metrics.get(f"episode_reward+{task}", np.nan)
+            else:
+                reward_val = np.nan
+
+            row[f"test/stochastic/{task_idx}/{task}/success"] = self._to_scalar(success_val)
+            row[f"test/stochastic/{task_idx}/{task}/return"] = self._to_scalar(reward_val)
+
+        self._continual_eval_rows.append(row)
+        pd.DataFrame(self._continual_eval_rows).to_csv(self._continual_eval_path, index=False)
+
+    def _load_baseline_success_by_task(self, tasks):
+        """Load single-task baseline success for normalized FWT."""
+        baseline_fp = getattr(self.cfg, "continual_baseline_csv", None)
+        if baseline_fp is None:
+            return {}, "No baseline file provided. Set cfg.continual_baseline_csv to compute normalized_FWT."
+        if not os.path.exists(baseline_fp):
+            return {}, f"Baseline file does not exist: {baseline_fp}"
+
+        try:
+            baseline = pd.read_csv(baseline_fp)
+        except Exception as e:
+            return {}, f"Failed to read baseline csv: {e}"
+
+        by_task = {}
+
+        if {"task", "success"}.issubset(set(baseline.columns)):
+            for task in tasks:
+                vals = pd.to_numeric(
+                    baseline.loc[baseline["task"] == task, "success"], errors="coerce"
+                ).dropna()
+                if len(vals) > 0:
+                    by_task[task] = float(vals.mean())
+
+        for task_idx, task in enumerate(tasks):
+            candidates = [
+                f"test/stochastic/{task_idx}/{task}/success",
+                f"test/stochastic/0/{task}/success",
+                f"episode_success+{task}",
+                task,
+            ]
+            for col in candidates:
+                if col in baseline.columns:
+                    vals = pd.to_numeric(baseline[col], errors="coerce").dropna()
+                    if len(vals) > 0:
+                        by_task[task] = float(vals.mean())
+                        break
+
+        if len(by_task) == 0:
+            return {}, (
+                "Could not parse per-task baseline success from baseline csv. "
+                "Expected columns like task/success or test/stochastic/*/*/success."
+            )
+
+        return by_task, None
+
+    def compute_and_save_continual_metrics(self):
+        """Compute Performance / Forgetting / normalized_FWT from saved eval snapshots."""
+        tasks = list(getattr(self.cfg, "tasks", []))
+        if len(tasks) == 0:
+            return None
+
+        if len(self._continual_eval_rows) > 0:
+            data = pd.DataFrame(self._continual_eval_rows)
+        elif os.path.exists(self._continual_eval_path):
+            data = pd.read_csv(self._continual_eval_path)
+        else:
+            return None
+
+        if "x" not in data.columns:
+            data["x"] = np.arange(len(data))
+        if "train/active_env" not in data.columns:
+            data["train/active_env"] = np.nan
+
+        data = data.sort_values("x").reset_index(drop=True)
+
+        success_cols = {
+            task: f"test/stochastic/{task_idx}/{task}/success"
+            for task_idx, task in enumerate(tasks)
+        }
+        for col in success_cols.values():
+            if col not in data.columns:
+                data[col] = np.nan
+
+        tail_k = int(getattr(self.cfg, "continual_metrics_tail_k", 5))
+        if tail_k <= 0:
+            tail_k = 1
+
+        data_at_end = data.tail(tail_k)
+
+        final_success = {}
+        active_success = {}
+        forgetting_by_task = {}
+
+        for task_idx, task in enumerate(tasks):
+            col = success_cols[task]
+            final_vals = pd.to_numeric(data_at_end[col], errors="coerce").dropna()
+            final_success[task] = float(final_vals.mean()) if len(final_vals) > 0 else np.nan
+
+            active_slice = data[data["train/active_env"] == task_idx][col]
+            active_vals = pd.to_numeric(active_slice, errors="coerce").dropna()
+            active_success[task] = float(active_vals.tail(tail_k).mean()) if len(active_vals) > 0 else np.nan
+
+            if np.isfinite(active_success[task]) and np.isfinite(final_success[task]):
+                forgetting_by_task[task] = active_success[task] - final_success[task]
+            else:
+                forgetting_by_task[task] = np.nan
+
+        performance = self._safe_nanmean(final_success.values())
+        forgetting = self._safe_nanmean(forgetting_by_task.values())
+
+        single_policy_active_success = {}
+        if "phase" in data.columns:
+            single_data = data[data["phase"] == "single_eval"].copy()
+        else:
+            single_data = data.copy()
+
+        for task_idx, task in enumerate(tasks):
+            col = success_cols[task]
+            single_active_slice = single_data[single_data["train/active_env"] == task_idx][col]
+            single_active_vals = pd.to_numeric(single_active_slice, errors="coerce").dropna()
+            single_policy_active_success[task] = (
+                float(single_active_vals.tail(tail_k).mean()) if len(single_active_vals) > 0 else np.nan
+            )
+
+        baseline_success, baseline_err = self._load_baseline_success_by_task(tasks)
+        normalized_fwt_by_task = {}
+        for task in tasks:
+            baseline_task = baseline_success.get(task, np.nan)
+            current_task = single_policy_active_success.get(task, np.nan)
+            if not np.isfinite(baseline_task) or not np.isfinite(current_task):
+                normalized_fwt_by_task[task] = np.nan
+                continue
+            denom = 1.0 - baseline_task
+            if abs(denom) < 1e-8:
+                normalized_fwt_by_task[task] = np.nan
+                continue
+            normalized_fwt_by_task[task] = (current_task - baseline_task) / denom
+
+        normalized_fwt = self._safe_nanmean(normalized_fwt_by_task.values())
+
+        summary = {
+            "performance": performance,
+            "forgetting": forgetting,
+            "normalized_fwt": normalized_fwt,
+            "num_tasks": len(tasks),
+            "tail_k": tail_k,
+            "baseline_csv": getattr(self.cfg, "continual_baseline_csv", ""),
+            "fwt_source": "single_policy_eval",
+        }
+
+        pd.DataFrame([summary]).to_csv(self._continual_metrics_path, index=False)
+
+        per_task_rows = []
+        for task_idx, task in enumerate(tasks):
+            per_task_rows.append(
+                {
+                    "task_idx": task_idx,
+                    "task": task,
+                    "active_success": active_success.get(task, np.nan),
+                    "fwt_single_success": single_policy_active_success.get(task, np.nan),
+                    "final_success": final_success.get(task, np.nan),
+                    "forgetting": forgetting_by_task.get(task, np.nan),
+                    "baseline_success": baseline_success.get(task, np.nan),
+                    "normalized_fwt": normalized_fwt_by_task.get(task, np.nan),
+                }
+            )
+        pd.DataFrame(per_task_rows).to_csv(self._continual_per_task_metrics_path, index=False)
+
+        if baseline_err is not None:
+            print(colored(f"Warning: {baseline_err}", "yellow"))
+
+        print(
+            colored(
+                (
+                    f"Continual metrics saved to {self._continual_metrics_path} "
+                    f"(performance={performance:.4f}, forgetting={forgetting:.4f}, normalized_fwt={normalized_fwt:.4f})"
+                ),
+                "green",
+            )
+        )
+
+        if self._wandb:
+            self._wandb.log(
+                {
+                    "continual/performance": performance,
+                    "continual/forgetting": forgetting,
+                    "continual/normalized_fwt": normalized_fwt,
+                }
+            )
+
+        return summary
 
     @property
     def video(self):
@@ -223,6 +487,10 @@ class Logger:
             self.save_buffer(buffer, buffer_glob, stage="final")
         except Exception as e:
             print(colored(f"Failed to save buffer: {e}", "red"))
+        try:
+            self.compute_and_save_continual_metrics()
+        except Exception as e:
+            print(colored(f"Failed to compute continual metrics: {e}", "red"))
         if self._wandb:
             self._wandb.finish()
 

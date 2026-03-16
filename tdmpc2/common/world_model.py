@@ -17,10 +17,12 @@ class WorldModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
+        self.use_task_embedding = cfg.multitask and getattr(
+            cfg, "use_task_embedding", True
+        )
+        effective_task_dim = cfg.task_dim if self.use_task_embedding else 0
+
         if cfg.multitask:
-            print("Multi-task world model with task embeddings.")
-            self._task_emb = nn.Embedding(len(cfg.tasks), cfg.task_dim, max_norm=1)
-            print(self._task_emb)
             self.register_buffer(
                 "_action_masks", torch.zeros(len(cfg.tasks), cfg.action_dim)
             )
@@ -29,33 +31,41 @@ class WorldModel(nn.Module):
                     f"Action mask for task {i} ({cfg.tasks[i]}): first {cfg.action_dims[i]} dims active."
                 )
                 self._action_masks[i, : cfg.action_dims[i]] = 1.0
+
+        if self.use_task_embedding:
+            print("Multi-task world model with task embeddings.")
+            self._task_emb = nn.Embedding(len(cfg.tasks), effective_task_dim, max_norm=1)
+            print(self._task_emb)
+        elif cfg.multitask:
+            print("Multi-task world model without task embeddings.")
+
         self._encoder = layers.enc(cfg)
         self._dynamics = layers.mlp(
-            cfg.latent_dim + cfg.action_dim + cfg.task_dim,
+            cfg.latent_dim + cfg.action_dim + effective_task_dim,
             2 * [cfg.mlp_dim],
             cfg.latent_dim,
             act=layers.SimNorm(cfg),
         )
         self._reward = layers.mlp(
-            cfg.latent_dim + cfg.action_dim + cfg.task_dim,
+            cfg.latent_dim + cfg.action_dim + effective_task_dim,
             2 * [cfg.mlp_dim],
             max(cfg.num_bins, 1),
         )
         self._termination = (
-            layers.mlp(cfg.latent_dim + cfg.task_dim, 2 * [cfg.mlp_dim], 1)
+            layers.mlp(cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 1)
             if cfg.episodic
             else None
         )
         self._pi = layers.mlp(
-            cfg.latent_dim + cfg.task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
+            cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
         self._pi_glob = layers.mlp(
-            cfg.latent_dim + cfg.task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
+            cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
         self._Qs = layers.Ensemble(
             [
                 layers.mlp(
-                    cfg.latent_dim + cfg.action_dim + cfg.task_dim,
+                    cfg.latent_dim + cfg.action_dim + effective_task_dim,
                     2 * [cfg.mlp_dim],
                     max(cfg.num_bins, 1),
                     dropout=cfg.dropout,
@@ -182,6 +192,8 @@ class WorldModel(nn.Module):
         and concatenates it to the input `x`.
         """
         # task_embed is concatenated along the last dimension of input x
+        if not self.use_task_embedding:
+            return x
         if isinstance(task, int):
             task = torch.tensor([task], device=x.device)
         emb = self._task_emb(task.long())  #
@@ -204,7 +216,7 @@ class WorldModel(nn.Module):
         Encodes an observation into its latent representation.
         This implementation assumes a single state-based observation.
         """
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             obs = self.task_emb(obs, task)
         if self.cfg.obs == "rgb" and obs.ndim == 5:
             print("Encoding sequence of rgb images...")
@@ -216,7 +228,7 @@ class WorldModel(nn.Module):
         """
         Predicts the next latent state given the current latent state and action.
         """
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             z = self.task_emb(z, task)
         z = torch.cat([z, a], dim=-1)
         # remove stochasticity for deterministic dynamics
@@ -226,7 +238,7 @@ class WorldModel(nn.Module):
         """
         Predicts instantaneous (single-step) reward.
         """
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             z = self.task_emb(z, task)
         z = torch.cat([z, a], dim=-1)
         return self._reward(z)
@@ -236,7 +248,7 @@ class WorldModel(nn.Module):
         Predicts termination signal.
         """
         assert task is None
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             z = self.task_emb(z, task)
         if unnormalized:
             return self._termination(z)
@@ -248,7 +260,7 @@ class WorldModel(nn.Module):
         The policy prior is a Gaussian distribution with
         mean and (log) std predicted by a neural network.
         """
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             z = self.task_emb(z, task)
 
         if self.pi_mode == "glob":
@@ -299,7 +311,7 @@ class WorldModel(nn.Module):
         """
         assert return_type in {"min", "avg", "all"}
 
-        if self.cfg.multitask:
+        if self.use_task_embedding:
             z = self.task_emb(z, task)
 
         z = torch.cat([z, a], dim=-1)

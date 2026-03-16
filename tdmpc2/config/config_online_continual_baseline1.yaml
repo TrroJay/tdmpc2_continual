@@ -86,7 +86,7 @@ bin_size: ???
 
 # personalized
 save_buffer: false
-save_checkpoint_steps: 250_000
+save_checkpoint_steps: 200_000
 resume: false
 
 # ---------------------------------------------------
@@ -96,7 +96,7 @@ resume: false
 # continual learning
 continual_learning: true
 continual_learning_exp: reset_per_task
-exp_name: Baseline_reset_per_task
+exp_name: baseline_single_no_embed
 
 # general settings
 eval_episodes: 20
@@ -105,8 +105,8 @@ steps: 1_000_000 # fake
 buffer_size: 1 # fake
 
 # buffer settings
-s_buffer_size: 1_200_000
-s_steps: 500_000 
+s_buffer_size: 300_000
+s_steps: 200_000 
 
 # single evaluation
 checkpoint: ???

@@ -15,6 +15,8 @@ from termcolor import colored
 from common.parser import parse_cfg
 from common.seed import set_seed
 from common.buffer import Buffer
+# torchrl import side effects may rewrite EGL device id; force a valid local device.
+os.environ["MUJOCO_EGL_DEVICE_ID"] = "0"
 from envs import make_env
 from tdmpc2 import TDMPC2
 from trainer.offline_trainer import OfflineTrainer

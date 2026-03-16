@@ -40,7 +40,7 @@ class TDMPC2(torch.nn.Module):
                 {"params": self.model._Qs.parameters()},
                 {
                     "params": (
-                        self.model._task_emb.parameters() if self.cfg.multitask else []
+                        self.model._task_emb.parameters() if hasattr(self.model, "_task_emb") else []
                     )
                 },
             ],
@@ -163,7 +163,7 @@ class TDMPC2(torch.nn.Module):
 
         # Dimensions for splicing logic
         latent_dim = self.cfg.latent_dim
-        task_dim = self.cfg.task_dim if self.cfg.multitask else 0
+        task_dim = self.cfg.task_dim if getattr(self.cfg, "use_task_embedding", True) else 0
 
         for k, v_new in current_state_dict.items():
             # print(type(v_new))
@@ -501,16 +501,20 @@ class TDMPC2(torch.nn.Module):
             * rho
         ).mean()
         pi_loss.backward()
-        pi_grad_norm = torch.nn.utils.clip_grad_norm_(
-            self.model._pi.parameters(), self.cfg.grad_clip_norm
-        )
-
         if self.optim_mode == "glob":
-            self.glob_pi_optim.step()
-            self.glob_pi_optim.zero_grad(set_to_none=True)
+            policy_params = self.model._pi_glob.parameters()
+            policy_optim = self.glob_pi_optim
         elif self.optim_mode == "single":
-            self.pi_optim.step()
-            self.pi_optim.zero_grad(set_to_none=True)
+            policy_params = self.model._pi.parameters()
+            policy_optim = self.pi_optim
+        else:
+            raise ValueError(f"Invalid optim_mode: {self.optim_mode}")
+
+        pi_grad_norm = torch.nn.utils.clip_grad_norm_(
+            policy_params, self.cfg.grad_clip_norm
+        )
+        policy_optim.step()
+        policy_optim.zero_grad(set_to_none=True)
 
         info = TensorDict(
             {
@@ -718,7 +722,7 @@ class TDMPC2(torch.nn.Module):
         ]
         if self.cfg.episodic:
             frozen_modules.append(self.model._termination)
-        if self.cfg.multitask:
+        if hasattr(self.model, "_task_emb"):
             frozen_modules.append(self.model._task_emb)
 
         for module in frozen_modules:
@@ -880,7 +884,8 @@ class TDMPC2(torch.nn.Module):
                 # Assuming task is required if one buffer has it
                 pass
 
-            pi_batch_size = n_curr
+            if not getattr(self.cfg, "dynamic_maintain_full_update", False):
+                pi_batch_size = n_curr
 
         kwargs = {}
         if task is not None:
