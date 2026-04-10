@@ -17,10 +17,26 @@ class WorldModel(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg
-        self.use_task_embedding = cfg.multitask and getattr(
-            cfg, "use_task_embedding", True
+
+        self.task_emb_mode = getattr(cfg, "task_emb_mode", "legacy_shared")
+        self.use_task_embedding = (
+            cfg.multitask
+            and getattr(cfg, "use_task_embedding", True)
+            and self.task_emb_mode != "none"
         )
-        effective_task_dim = cfg.task_dim if self.use_task_embedding else 0
+
+        self.encoder_task_dim = int(
+            getattr(cfg, "encoder_task_dim", cfg.task_dim if self.use_task_embedding else 0)
+        )
+        self.dynamics_task_dim = int(
+            getattr(cfg, "dynamics_task_dim", cfg.task_dim if self.use_task_embedding else 0)
+        )
+        self.head_task_dim = int(
+            getattr(cfg, "head_task_dim", cfg.task_dim if self.use_task_embedding else 0)
+        )
+
+        effective_dynamics_task_dim = self.dynamics_task_dim if self.use_task_embedding else 0
+        effective_head_task_dim = self.head_task_dim if self.use_task_embedding else 0
 
         if cfg.multitask:
             self.register_buffer(
@@ -32,40 +48,75 @@ class WorldModel(nn.Module):
                 )
                 self._action_masks[i, : cfg.action_dims[i]] = 1.0
 
+        # Task embeddings
+        self._task_emb = None
+        self._task_emb_model = None
+        self._task_emb_head = None
+
         if self.use_task_embedding:
-            print("Multi-task world model with task embeddings.")
-            self._task_emb = nn.Embedding(len(cfg.tasks), effective_task_dim, max_norm=1)
-            print(self._task_emb)
+            if self.task_emb_mode == "legacy_shared":
+                assert (
+                    self.encoder_task_dim
+                    == self.dynamics_task_dim
+                    == self.head_task_dim
+                ), (
+                    "legacy_shared expects encoder/dynamics/head task dims to be identical, "
+                    f"got {self.encoder_task_dim}/{self.dynamics_task_dim}/{self.head_task_dim}."
+                )
+                print("Multi-task world model with legacy shared task embedding.")
+                self._task_emb = nn.Embedding(
+                    len(cfg.tasks), self.head_task_dim, max_norm=1
+                )
+                print(self._task_emb)
+            elif self.task_emb_mode in {"split_model_head", "split_dyn_head_noenc"}:
+                print(
+                    f"Multi-task world model with split task embeddings (mode={self.task_emb_mode})."
+                )
+                if self.dynamics_task_dim > 0:
+                    self._task_emb_model = nn.Embedding(
+                        len(cfg.tasks), self.dynamics_task_dim, max_norm=1
+                    )
+                    print("Model-task embedding:", self._task_emb_model)
+                if self.head_task_dim > 0:
+                    self._task_emb_head = nn.Embedding(
+                        len(cfg.tasks), self.head_task_dim, max_norm=1
+                    )
+                    print("Head-task embedding:", self._task_emb_head)
+            else:
+                raise ValueError(
+                    f"Unknown task_emb_mode: {self.task_emb_mode}. "
+                    "Supported values: none, legacy_shared, split_model_head, split_dyn_head_noenc."
+                )
         elif cfg.multitask:
             print("Multi-task world model without task embeddings.")
 
         self._encoder = layers.enc(cfg)
         self._dynamics = layers.mlp(
-            cfg.latent_dim + cfg.action_dim + effective_task_dim,
+            cfg.latent_dim + cfg.action_dim + effective_dynamics_task_dim,
             2 * [cfg.mlp_dim],
             cfg.latent_dim,
             act=layers.SimNorm(cfg),
         )
         self._reward = layers.mlp(
-            cfg.latent_dim + cfg.action_dim + effective_task_dim,
+            cfg.latent_dim + cfg.action_dim + effective_head_task_dim,
             2 * [cfg.mlp_dim],
             max(cfg.num_bins, 1),
         )
         self._termination = (
-            layers.mlp(cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 1)
+            layers.mlp(cfg.latent_dim + effective_head_task_dim, 2 * [cfg.mlp_dim], 1)
             if cfg.episodic
             else None
         )
         self._pi = layers.mlp(
-            cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
+            cfg.latent_dim + effective_head_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
         self._pi_glob = layers.mlp(
-            cfg.latent_dim + effective_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
+            cfg.latent_dim + effective_head_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
         self._Qs = layers.Ensemble(
             [
                 layers.mlp(
-                    cfg.latent_dim + cfg.action_dim + effective_task_dim,
+                    cfg.latent_dim + cfg.action_dim + effective_head_task_dim,
                     2 * [cfg.mlp_dim],
                     max(cfg.num_bins, 1),
                     dropout=cfg.dropout,
@@ -82,7 +133,7 @@ class WorldModel(nn.Module):
             "log_std_dif", torch.tensor(cfg.log_std_max) - self.log_std_min
         )
         self.init()
-        
+
         self.episode_step = 0
         self.pi_mode = "single"
 
@@ -162,7 +213,7 @@ class WorldModel(nn.Module):
         elif self.pi_mode == "glob":
             self._pi_glob.apply(init.weight_init)
             init.zero_([self._pi_glob[-1].weight])
-            
+
     def reset_q_network(self):
         """
         reset_q network when entering a new task
@@ -185,30 +236,95 @@ class WorldModel(nn.Module):
         """
         self._target_Qs_params.lerp_(self._detach_Qs_params, self.cfg.tau)
 
-    def task_emb(self, x, task):
+    def _normalize_task(self, task, device):
+        if task is None:
+            raise ValueError("Task id is required for multitask task embedding.")
+        if isinstance(task, int):
+            task = torch.tensor([task], device=device)
+        elif not isinstance(task, torch.Tensor):
+            task = torch.tensor(task, device=device)
+        else:
+            task = task.to(device, non_blocking=True)
+        if task.ndim == 0:
+            task = task.unsqueeze(0)
+        return task.long()
+
+    def _select_task_embedding_module(self, branch):
+        if self.task_emb_mode == "legacy_shared":
+            return self._task_emb
+
+        if branch in {"encoder", "dynamics"}:
+            return self._task_emb_model
+        if branch == "head":
+            return self._task_emb_head
+        raise ValueError(f"Unknown task embedding branch: {branch}")
+
+    def _branch_dim(self, branch):
+        if branch == "encoder":
+            return self.encoder_task_dim
+        if branch == "dynamics":
+            return self.dynamics_task_dim
+        if branch == "head":
+            return self.head_task_dim
+        raise ValueError(f"Unknown task embedding branch: {branch}")
+
+    def task_emb(self, x, task, branch="head"):
         """
         Continuous task embedding for multi-task experiments.
-        Retrieves the task embedding for a given task ID `task`
-        and concatenates it to the input `x`.
+        Retrieves branch-specific task embedding for a given task ID `task`
+        and concatenates it to input `x`.
         """
-        # task_embed is concatenated along the last dimension of input x
         if not self.use_task_embedding:
             return x
-        if isinstance(task, int):
-            task = torch.tensor([task], device=x.device)
-        emb = self._task_emb(task.long())  #
+
+        branch_dim = self._branch_dim(branch)
+        if branch_dim == 0:
+            return x
+
+        emb_module = self._select_task_embedding_module(branch)
+        if emb_module is None:
+            return x
+
+        task = self._normalize_task(task, x.device)
+        emb = emb_module(task)
+
         if x.ndim == 3:
+            # x: (T, B, D)
             if emb.ndim == 2:
-                emb = emb.unsqueeze(0).repeat(x.shape[0], 1, 1)
-            elif emb.ndim == 3:
-                # If emb is already 3D (e.g. [B, T, D]), we might need to broadcast or repeat
-                # But usually task_emb returns [B, D] or [B*T, D] depending on input
-                if emb.shape[0] == x.shape[0] and emb.shape[1] == 1:
-                    emb = emb.repeat(1, x.shape[1], 1)
+                if emb.shape[0] == x.shape[1]:
+                    emb = emb.unsqueeze(0).repeat(x.shape[0], 1, 1)
+                elif emb.shape[0] == x.shape[0]:
+                    emb = emb.unsqueeze(1).repeat(1, x.shape[1], 1)
                 elif emb.shape[0] == 1:
+                    emb = emb.unsqueeze(0).repeat(x.shape[0], x.shape[1], 1)
+                else:
+                    emb = emb[:1].unsqueeze(0).repeat(x.shape[0], x.shape[1], 1)
+            elif emb.ndim == 3:
+                if emb.shape[0] == 1 and emb.shape[1] == x.shape[1]:
+                    emb = emb.repeat(x.shape[0], 1, 1)
+                elif emb.shape[0] == x.shape[0] and emb.shape[1] == 1:
+                    emb = emb.repeat(1, x.shape[1], 1)
+                elif emb.shape[0] == 1 and emb.shape[1] == 1:
                     emb = emb.repeat(x.shape[0], x.shape[1], 1)
-        elif emb.shape[0] == 1:
-            emb = emb.repeat(x.shape[0], 1)
+            else:
+                emb = emb.view(1, 1, -1).repeat(x.shape[0], x.shape[1], 1)
+
+        elif x.ndim == 2:
+            # x: (B, D)
+            if emb.ndim == 2:
+                if emb.shape[0] == 1:
+                    emb = emb.repeat(x.shape[0], 1)
+                elif emb.shape[0] != x.shape[0]:
+                    emb = emb[:1].repeat(x.shape[0], 1)
+            elif emb.ndim == 1:
+                emb = emb.unsqueeze(0).repeat(x.shape[0], 1)
+            elif emb.ndim == 3 and emb.shape[0] == 1:
+                emb = emb.squeeze(0)
+                if emb.shape[0] == 1:
+                    emb = emb.repeat(x.shape[0], 1)
+                elif emb.shape[0] != x.shape[0]:
+                    emb = emb[:1].repeat(x.shape[0], 1)
+
         return torch.cat([x, emb], dim=-1)
 
     def encode(self, obs, task):
@@ -216,20 +332,19 @@ class WorldModel(nn.Module):
         Encodes an observation into its latent representation.
         This implementation assumes a single state-based observation.
         """
-        if self.use_task_embedding:
-            obs = self.task_emb(obs, task)
+        if self.use_task_embedding and self.encoder_task_dim > 0:
+            obs = self.task_emb(obs, task, branch="encoder")
         if self.cfg.obs == "rgb" and obs.ndim == 5:
             print("Encoding sequence of rgb images...")
             return torch.stack([self._encoder[self.cfg.obs](o) for o in obs])
-        # print("obs shape:", obs.shape)
         return self._encoder[self.cfg.obs](obs)
 
     def next(self, z, a, task):
         """
         Predicts the next latent state given the current latent state and action.
         """
-        if self.use_task_embedding:
-            z = self.task_emb(z, task)
+        if self.use_task_embedding and self.dynamics_task_dim > 0:
+            z = self.task_emb(z, task, branch="dynamics")
         z = torch.cat([z, a], dim=-1)
         # remove stochasticity for deterministic dynamics
         return self._dynamics(z)
@@ -238,8 +353,8 @@ class WorldModel(nn.Module):
         """
         Predicts instantaneous (single-step) reward.
         """
-        if self.use_task_embedding:
-            z = self.task_emb(z, task)
+        if self.use_task_embedding and self.head_task_dim > 0:
+            z = self.task_emb(z, task, branch="head")
         z = torch.cat([z, a], dim=-1)
         return self._reward(z)
 
@@ -247,9 +362,8 @@ class WorldModel(nn.Module):
         """
         Predicts termination signal.
         """
-        assert task is None
-        if self.use_task_embedding:
-            z = self.task_emb(z, task)
+        if self.use_task_embedding and self.head_task_dim > 0:
+            z = self.task_emb(z, task, branch="head")
         if unnormalized:
             return self._termination(z)
         return torch.sigmoid(self._termination(z))
@@ -260,8 +374,8 @@ class WorldModel(nn.Module):
         The policy prior is a Gaussian distribution with
         mean and (log) std predicted by a neural network.
         """
-        if self.use_task_embedding:
-            z = self.task_emb(z, task)
+        if self.use_task_embedding and self.head_task_dim > 0:
+            z = self.task_emb(z, task, branch="head")
 
         if self.pi_mode == "glob":
             mean, log_std = self._pi_glob(z).chunk(2, dim=-1)
@@ -311,8 +425,8 @@ class WorldModel(nn.Module):
         """
         assert return_type in {"min", "avg", "all"}
 
-        if self.use_task_embedding:
-            z = self.task_emb(z, task)
+        if self.use_task_embedding and self.head_task_dim > 0:
+            z = self.task_emb(z, task, branch="head")
 
         z = torch.cat([z, a], dim=-1)
         if target:
@@ -327,7 +441,7 @@ class WorldModel(nn.Module):
             return out
 
         qidx = torch.randperm(self.cfg.num_q, device=out.device)[:2]
-        Q = math.two_hot_inv(out[qidx], self.cfg) # num_bins -> 1
+        Q = math.two_hot_inv(out[qidx], self.cfg)  # num_bins -> 1
         if return_type == "min":
             return Q.min(0).values
         return Q.sum(0) / 2

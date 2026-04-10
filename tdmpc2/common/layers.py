@@ -180,7 +180,7 @@ def enc(cfg, out={}):
                 out[k] = StateFlareEncoder(cfg)
             else:
                 out[k] = mlp(
-                    cfg.obs_shape[k][0] + cfg.task_dim,
+                    cfg.obs_shape[k][0] + getattr(cfg, "encoder_task_dim", cfg.task_dim),
                     max(cfg.num_enc_layers - 1, 1) * [cfg.enc_dim],
                     cfg.latent_dim,
                     act=SimNorm(cfg),
@@ -267,7 +267,7 @@ class StateFlareEncoder(nn.Module):
 
         self.cfg = cfg
         # self.k = cfg.horizon + 1
-        self.task_dim = cfg.task_dim
+        self.task_dim = getattr(cfg, "encoder_task_dim", cfg.task_dim)
         self.single_state_dim = cfg.obs_shape["state"][0]
         self.enc_dim = cfg.enc_dim
         self.latent_dim = cfg.latent_dim

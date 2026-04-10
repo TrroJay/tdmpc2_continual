@@ -30,6 +30,7 @@ class OnlineContinualTrainer(Trainer):
         self._start_time = time()
         self.tasks = self.cfg.tasks
         self._eval_seen_tasks_in_single = False  # when True, eval(mode="single") runs on seen tasks
+        self._single_pi_replay_with_glob = False  # when True, single-stage dynamic maintain also updates pi with mixed replay
 
         self.num_samplers = self.cfg.num_samplers  # 假设 cfg.num_samplers 已定义
         
@@ -731,7 +732,16 @@ class OnlineContinualTrainer(Trainer):
                         getattr(self.cfg, "use_dynamic_maintain", False)
                         and task_idx > 0
                     ):
-                        _train_metrics = self.agent.update(self.buffer,self.buffer_glob, mode="dynamic_maintain")
+                        update_mode = (
+                            "dynamic_maintain_pi_replay"
+                            if self._single_pi_replay_with_glob
+                            else "dynamic_maintain"
+                        )
+                        _train_metrics = self.agent.update(
+                            self.buffer,
+                            self.buffer_glob,
+                            mode=update_mode,
+                        )
                     else:
                         _train_metrics = self.agent.update(self.buffer, mode="basic")
                     # if (
@@ -934,7 +944,7 @@ class OnlineContinualTrainer(Trainer):
 
 
 
-    def train_single_no_global(self):
+    def train_single_no_global(self, pi_replay_with_glob=False):
         """
         Continual learning with a single policy network only.
         - Do not reset policy network when switching tasks.
@@ -945,6 +955,18 @@ class OnlineContinualTrainer(Trainer):
         self.agent.optim_mode = "single"
 
         prev_eval_scope = self._eval_seen_tasks_in_single
+        prev_use_dynamic_maintain = getattr(self.cfg, "use_dynamic_maintain", False)
+        prev_single_pi_replay = self._single_pi_replay_with_glob
+
+        if pi_replay_with_glob:
+            if not getattr(self.cfg, "use_glob_buffer", False):
+                raise ValueError(
+                    "single_no_global_pi_replay requires `use_glob_buffer=true`."
+                )
+            # Ensure replay path is active for this experiment even if config forgot to set it.
+            self.cfg.use_dynamic_maintain = True
+            self._single_pi_replay_with_glob = True
+
         self._eval_seen_tasks_in_single = True
         try:
             for task in self.tasks:
@@ -973,6 +995,8 @@ class OnlineContinualTrainer(Trainer):
             self.logger.finish(self.agent)
         finally:
             self._eval_seen_tasks_in_single = prev_eval_scope
+            self.cfg.use_dynamic_maintain = prev_use_dynamic_maintain
+            self._single_pi_replay_with_glob = prev_single_pi_replay
 
     def train(self):
         """Train a TD-MPC2 agent."""
@@ -993,10 +1017,17 @@ class OnlineContinualTrainer(Trainer):
             "no_global",
         }:
             self.train_single_no_global()
+        elif self.curr_exp in {
+            "single_no_global_pi_replay",
+            "single_policy_no_global_pi_replay",
+            "no_global_pi_replay",
+        }:
+            self.train_single_no_global(pi_replay_with_glob=True)
         else:
             raise ValueError(
                 f"Unknown continual_learning_exp: {self.curr_exp}. "
-                "Supported values: complete, reset_per_task, single_no_global."
+                "Supported values: complete, reset_per_task, "
+                "single_no_global, single_no_global_pi_replay."
             )
 
         print("Continual training completed.")

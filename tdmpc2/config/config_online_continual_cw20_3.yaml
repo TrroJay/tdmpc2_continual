@@ -24,8 +24,6 @@ discount_min: 0.95
 discount_max: 0.995
 data_dir: ???
 
-
-
 # planning
 mpc: true
 iterations: 6
@@ -124,7 +122,7 @@ s_eval_freq: 5_000
 glob_eval_freq: 5_000 
 
 # single policy training
-use_dynamic_maintain: true
+use_dynamic_maintain: false
 dynamic_maintain_full_update: true
 
 # virtual learning

@@ -38,11 +38,7 @@ class TDMPC2(torch.nn.Module):
                     )
                 },
                 {"params": self.model._Qs.parameters()},
-                {
-                    "params": (
-                        self.model._task_emb.parameters() if hasattr(self.model, "_task_emb") else []
-                    )
-                },
+                {"params": self._task_embedding_parameters()},
             ],
             lr=self.cfg.lr,
             capturable=True,
@@ -81,6 +77,14 @@ class TDMPC2(torch.nn.Module):
 
         self.scaler = torch.amp.GradScaler()
         self.optim_mode = "single"
+
+    def _task_embedding_parameters(self):
+        params = []
+        for module_name in ("_task_emb", "_task_emb_model", "_task_emb_head"):
+            module = getattr(self.model, module_name, None)
+            if module is not None:
+                params.extend(list(module.parameters()))
+        return params
 
     @property
     def plan(self):
@@ -157,6 +161,14 @@ class TDMPC2(torch.nn.Module):
         state_dict = api_model_conversion(
             self.model.state_dict(), state_dict
         )  # adapt keys if needed
+
+        if getattr(self.cfg, "task_emb_mode", "legacy_shared") in {
+            "split_model_head",
+            "split_dyn_head_noenc",
+        }:
+            raise NotImplementedError(
+                "TODO: split task embedding checkpoint adaptation is not implemented yet."
+            )
 
         current_state_dict = self.model.state_dict()
         loaded_state_dict = {}
@@ -722,8 +734,10 @@ class TDMPC2(torch.nn.Module):
         ]
         if self.cfg.episodic:
             frozen_modules.append(self.model._termination)
-        if hasattr(self.model, "_task_emb"):
-            frozen_modules.append(self.model._task_emb)
+        for module_name in ("_task_emb", "_task_emb_model", "_task_emb_head"):
+            module = getattr(self.model, module_name, None)
+            if module is not None:
+                frozen_modules.append(module)
 
         for module in frozen_modules:
             for param in module.parameters():
@@ -856,7 +870,7 @@ class TDMPC2(torch.nn.Module):
         obs, action, reward, terminated, task = buffer.sample()
 
         pi_batch_size = None
-        if mode == "dynamic_maintain" and buffer_glob is not None:
+        if mode in {"dynamic_maintain", "dynamic_maintain_pi_replay"} and buffer_glob is not None:
             batch_size = self.cfg.batch_size
             ratio_mix = getattr(self.cfg, "ratio_mix", 0.5)
             n_glob = int(batch_size * ratio_mix)
@@ -884,7 +898,7 @@ class TDMPC2(torch.nn.Module):
                 # Assuming task is required if one buffer has it
                 pass
 
-            if not getattr(self.cfg, "dynamic_maintain_full_update", False):
+            if mode == "dynamic_maintain" and not getattr(self.cfg, "dynamic_maintain_full_update", False):
                 pi_batch_size = n_curr
 
         kwargs = {}

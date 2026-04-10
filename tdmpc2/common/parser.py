@@ -92,17 +92,89 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
     if not hasattr(cfg, "use_task_embedding"):
         cfg.use_task_embedding = True
 
-    # task embeddings dimension
+    # Old behavior task-dim rule (kept for legacy compatibility).
     if cfg.multitask:
         cfg.task_title = cfg.task.upper()
-        # Account for slight inconsistency in task_dim for the mt30 experiments
-        cfg.task_dim = (
+        legacy_task_dim = (
             96 if cfg.task == "mt80" or cfg.get("model_size", 5) in {1, 317} else 64
         )
         if not cfg.use_task_embedding:
-            cfg.task_dim = 0
+            legacy_task_dim = 0
     else:
+        legacy_task_dim = 0
+
+    # New modes:
+    # - none
+    # - legacy_shared
+    # - split_model_head
+    # - split_dyn_head_noenc
+    if not hasattr(cfg, "task_emb_mode"):
+        cfg.task_emb_mode = "none" if not cfg.use_task_embedding else "legacy_shared"
+
+    if cfg.task_emb_mode == "legacy":
+        cfg.task_emb_mode = "legacy_shared"
+
+    # No multitask means no task embedding conditioning.
+    if not cfg.multitask or not cfg.use_task_embedding:
+        cfg.task_emb_mode = "none"
+
+    if cfg.task_emb_mode == "none":
         cfg.task_dim = 0
+        cfg.encoder_task_dim = 0
+        cfg.dynamics_task_dim = 0
+        cfg.head_task_dim = 0
+
+    elif cfg.task_emb_mode == "legacy_shared":
+        cfg.task_dim = legacy_task_dim
+        cfg.encoder_task_dim = cfg.task_dim
+        cfg.dynamics_task_dim = cfg.task_dim
+        cfg.head_task_dim = cfg.task_dim
+
+    elif cfg.task_emb_mode == "split_model_head":
+        if not hasattr(cfg, "task_model_dim"):
+            cfg.task_model_dim = 32
+        if not hasattr(cfg, "task_head_dim"):
+            cfg.task_head_dim = 64
+
+        cfg.task_model_dim = int(cfg.task_model_dim)
+        cfg.task_head_dim = int(cfg.task_head_dim)
+        assert cfg.task_model_dim >= 0 and cfg.task_head_dim >= 0, (
+            "task_model_dim/task_head_dim must be non-negative. "
+            f"Got {cfg.task_model_dim}/{cfg.task_head_dim}."
+        )
+        assert cfg.task_model_dim + cfg.task_head_dim == 96, (
+            "split_model_head currently only supports total task dim = 96. "
+            f"Got {cfg.task_model_dim + cfg.task_head_dim}."
+        )
+
+        cfg.task_dim = 96
+        cfg.encoder_task_dim = cfg.task_model_dim
+        cfg.dynamics_task_dim = cfg.task_model_dim
+        cfg.head_task_dim = cfg.task_head_dim
+
+    elif cfg.task_emb_mode == "split_dyn_head_noenc":
+        if not hasattr(cfg, "task_model_dim"):
+            cfg.task_model_dim = 32
+        if not hasattr(cfg, "task_head_dim"):
+            cfg.task_head_dim = 64
+
+        cfg.task_model_dim = int(cfg.task_model_dim)
+        cfg.task_head_dim = int(cfg.task_head_dim)
+        assert (cfg.task_model_dim, cfg.task_head_dim) == (32, 64), (
+            "split_dyn_head_noenc is fixed to (task_model_dim, task_head_dim)=(32,64). "
+            f"Got ({cfg.task_model_dim},{cfg.task_head_dim})."
+        )
+
+        cfg.task_dim = 96
+        cfg.encoder_task_dim = 0
+        cfg.dynamics_task_dim = cfg.task_model_dim
+        cfg.head_task_dim = cfg.task_head_dim
+
+    else:
+        raise ValueError(
+            f"Unknown task_emb_mode={cfg.task_emb_mode}. "
+            "Supported values: none, legacy_shared, split_model_head, split_dyn_head_noenc."
+        )
 
     if getattr(cfg, "use_glob_buffer", False) and getattr(
         cfg, "online_single_continual", False
