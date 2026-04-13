@@ -115,8 +115,6 @@ use_dynamic_maintain: false
 # todo: set episodes number for each task in the global buffer
 
 # optimal flow
-use_frame_flow: false
-frame_num: 2
 
 num_samplers: 4
 

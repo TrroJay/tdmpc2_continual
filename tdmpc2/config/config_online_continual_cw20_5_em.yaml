@@ -108,7 +108,7 @@ bin_size: ???
 # continual learning
 continual_learning: true
 # options: complete | reset_per_task | single_no_global | single_no_global_pi_replay
-continual_learning_exp: single_no_global_pi_replay
+continual_learning_exp: complete
 exp_name: CW20_4
 
 # general settings
@@ -144,9 +144,10 @@ synthetic_buffer_size: 100_000
 virtual_sample_freq: 100
 real_data_ratio: 1
 
-# episode selection
-use_epi_select: false
-selected_epi_num: 1_000
+# replay transfer (task buffer -> global buffer)
+replay_transfer_strategy: first_n  # custom_select | first_n | reservoir
+replay_transfer_num_episodes: 500
+# old_agent_path is required when replay_transfer_strategy=custom_select
 # old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push-wall/1/On_S_C_mt2_push-wall__dynamic_no-Q_select_6/checkpoints/stage_200000/agent_200000.pt"
 
 num_samplers: 4

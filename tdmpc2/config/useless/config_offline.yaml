@@ -101,7 +101,5 @@ resume: false
 continual_world: false
 refresh_buffer: false
 
-use_frame_flow: false
-
 with_agent: false
 agent_path: ???

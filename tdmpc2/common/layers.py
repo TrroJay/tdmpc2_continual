@@ -176,15 +176,12 @@ def enc(cfg, out={}):
     for k in cfg.obs_shape.keys():
         print("Creating encoder for observation key:", k)
         if k == "state":
-            if getattr(cfg, "use_frame_flow", False):
-                out[k] = StateFlareEncoder(cfg)
-            else:
-                out[k] = mlp(
-                    cfg.obs_shape[k][0] + getattr(cfg, "encoder_task_dim", cfg.task_dim),
-                    max(cfg.num_enc_layers - 1, 1) * [cfg.enc_dim],
-                    cfg.latent_dim,
-                    act=SimNorm(cfg),
-                )
+            out[k] = mlp(
+                cfg.obs_shape[k][0] + getattr(cfg, "encoder_task_dim", cfg.task_dim),
+                max(cfg.num_enc_layers - 1, 1) * [cfg.enc_dim],
+                cfg.latent_dim,
+                act=SimNorm(cfg),
+            )
         elif k == "rgb":
             out[k] = conv(cfg.obs_shape[k], cfg.num_channels, act=SimNorm(cfg))
         else:
@@ -251,103 +248,3 @@ def api_model_conversion(target_state_dict, source_state_dict):
     return source_state_dict
 
 
-class StateFlareEncoder(nn.Module):
-    """
-    用于'state'观测的 Flare 编码器 (修改版)。
-
-    它期望 'forward' 方法接收两个参数：
-    1. obs: 完整的观测序列，形状 (T, B, D_obs)
-    2. task: 批次任务，形状 (B, D_task)
-
-    它返回一个融合后的特征向量，形状为 (B, latent_dim)。
-    """
-
-    def __init__(self, cfg):
-        super().__init__()
-
-        self.cfg = cfg
-        # self.k = cfg.horizon + 1
-        self.task_dim = getattr(cfg, "encoder_task_dim", cfg.task_dim)
-        self.single_state_dim = cfg.obs_shape["state"][0]
-        self.enc_dim = cfg.enc_dim
-        self.latent_dim = cfg.latent_dim
-
-        # (B, single_state_dim + task_dim) -> (B, enc_dim)
-        self.shared_mlp = mlp(
-            self.single_state_dim + self.task_dim,
-            max(cfg.num_enc_layers - 1, 1) * [cfg.enc_dim],
-            cfg.enc_dim,
-            act=SimNorm(cfg),
-        )
-
-        self.fc = mlp(
-            2 * cfg.enc_dim,
-            [cfg.enc_dim],
-            self.latent_dim,
-            act=SimNorm(cfg),
-        )
-
-    def forward(self, obs):
-        """
-        obs: (T, B, D_obs) - T 是轨迹长度 (k)
-        task: (B, D_task)
-        """
-        assert self.cfg.frame_num == 2
-
-        if obs.ndim == 2:
-            tag_unsqueeze = True
-            obs = obs.unsqueeze(0)
-        elif obs.ndim != 3:
-            raise ValueError(
-                f"StateFlareEncoder.forward expect obs has the shape of 3D, but receive {tuple(obs.shape)}"
-            )
-        else:
-            tag_unsqueeze = False
-
-        # obs shape: (T, B, D_obs)
-        T, B, D_obs = obs.shape
-
-        assert (
-            D_obs == self.single_state_dim + self.task_dim
-        ), "输入 obs 维度与配置不匹配"
-
-        # obs shape: (T+1, B, D_obs)
-        obs = torch.cat([obs[0].unsqueeze(0), obs], dim=0)
-
-        T += 1
-
-        # (T, B, D_obs) -> (B, T, D_obs)
-        obs_bt = obs.permute(1, 0, 2).contiguous()
-
-        # (B, T, D_obs) -> (B*T, D_obs)
-        obs_flat = obs_bt.reshape(B * T, self.single_state_dim + self.task_dim)
-
-        # (B*T, D_obs) -> (B*T, enc_dim)
-        latents_flat = self.shared_mlp(obs_flat)
-
-        # (B*T, enc_dim) -> (B, T, enc_dim)
-        latents = latents_flat.view(B, T, self.enc_dim)
-
-        # latents_current: [z_1, ..., z_T-1] (形状 B, T-1, enc_dim)
-        latents_current = latents[:, 1:, :]
-
-        # latents_prev: [z_0, ..., z_T-2] (形状 B, T-1, enc_dim)
-        latents_prev = latents[:, :-1, :]
-
-        # latent_flow: [delta_1, ..., delta_T-1]
-        latent_flow = latents_current - latents_prev.detach()
-
-        pair = torch.cat([latents[:, 1:, :], latent_flow], dim=-1).contiguous()
-
-        pair_flat = pair.view(B * (T - 1), 2 * self.enc_dim)
-        out_flat = self.fc(pair_flat)
-        output = out_flat.view(B, T - 1, self.latent_dim)
-        assert output.shape == (B, T - 1, self.latent_dim)
-
-        # (T-1, B, latent_dim)
-        output = output.permute(1, 0, 2).contiguous()
-
-        if tag_unsqueeze:
-            output = output.squeeze(0)
-
-        return output

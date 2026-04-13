@@ -100,8 +100,6 @@ resume: false
 continual_world: false
 refresh_buffer: false
 
-use_frame_flow: false
-
 with_agent: true
 # agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-hammer-3.pt"
 # agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/checkpoints/mw-faucet-close-3.pt"

@@ -1104,10 +1104,7 @@ class TDMPC2(torch.nn.Module):
                 self.cfg.latent_dim,  # latent_dim = 512
                 device=self.device,
             )
-            if getattr(self.cfg, "use_frame_flow", False):
-                z = self.model.encode(obs[0], task)
-            else:
-                z = self.model.encode(obs[0], task)
+            z = self.model.encode(obs[0], task)
             zs[0] = z
             consistency_loss = 0
             for t, (_action, _next_z) in enumerate(

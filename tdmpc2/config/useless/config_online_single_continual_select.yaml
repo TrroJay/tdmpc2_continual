@@ -119,7 +119,5 @@ old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mt2-
 # todo: set episodes number for each task in the global buffer
 
 # optimal flow
-use_frame_flow: false
-frame_num: 2
 
 num_samplers: 4

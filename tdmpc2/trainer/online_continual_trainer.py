@@ -43,8 +43,14 @@ class OnlineContinualTrainer(Trainer):
             ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
             self.agent.load_adapted_net(self.cfg.agent_path)
 
-        if getattr(self.cfg, "use_epi_select", False):
-            print("Using value-based selection to load dataset. Loading agent...")
+        replay_transfer_strategy, replay_transfer_num = self._get_replay_transfer_cfg()
+        print(
+            "Replay transfer config: "
+            f"strategy={replay_transfer_strategy}, "
+            f"num_episodes={replay_transfer_num}"
+        )
+        if replay_transfer_strategy == "custom_select":
+            print("Using value-based replay transfer selection. Loading agent...")
             assert os.path.exists(
                 self.cfg.old_agent_path
             ), f"Checkpoint {self.cfg.old_agent_path} not found! Must be a valid filepath."
@@ -510,6 +516,81 @@ class OnlineContinualTrainer(Trainer):
             _cfg_synthetic.buffer_size = self.cfg.synthetic_buffer_size
             self.buffer_synthetic = Buffer(_cfg_synthetic)
 
+    def _get_replay_transfer_cfg(self):
+        """
+        Resolve replay transfer strategy and episode count for task->global replay transfer.
+        New fields:
+          - replay_transfer_strategy: custom_select | first_n | reservoir
+          - replay_transfer_num_episodes: int
+        Backward compatibility:
+          - If missing, fallback to old behavior: first_n + 1000.
+        """
+        strategy = getattr(self.cfg, "replay_transfer_strategy", "first_n")
+
+        strategy = str(strategy).strip().lower()
+        if strategy == "epi_select":
+            strategy = "custom_select"
+
+        num_episodes = getattr(self.cfg, "replay_transfer_num_episodes", 1_000)
+
+        num_episodes = int(num_episodes)
+        if num_episodes < 0:
+            raise ValueError(
+                "replay_transfer_num_episodes must be non-negative, "
+                f"got {num_episodes}."
+            )
+
+        valid_strategies = {"custom_select", "first_n", "reservoir"}
+        if strategy not in valid_strategies:
+            raise ValueError(
+                f"Unknown replay_transfer_strategy: {strategy}. "
+                "Supported values: custom_select, first_n, reservoir."
+            )
+
+        return strategy, num_episodes
+
+    def _select_replay_episodes(self, td_seq):
+        """
+        Select episodes transferred from current task replay buffer to global replay buffer.
+        """
+        total_episodes = int(td_seq.shape[0])
+        if total_episodes == 0:
+            return td_seq
+
+        strategy, requested_num = self._get_replay_transfer_cfg()
+        num_select = min(requested_num, total_episodes)
+
+        if strategy == "custom_select":
+            print(
+                f"Replay transfer with custom_select: selecting {num_select}/{total_episodes} episodes..."
+            )
+            selected_td_seq, _ = self.select_best_episodes(
+                td_seq, num_episodes=num_select
+            )
+            return selected_td_seq
+
+        if strategy == "first_n":
+            print(
+                f"Replay transfer with first_n: selecting {num_select}/{total_episodes} episodes..."
+            )
+            return td_seq[:num_select]
+
+        # reservoir: uniformly sample N episodes from episode axis (without replacement).
+        print(
+            f"Replay transfer with reservoir: selecting {num_select}/{total_episodes} episodes..."
+        )
+        if num_select == total_episodes:
+            return td_seq
+        index_device = td_seq.device
+        if index_device is None:
+            try:
+                index_device = td_seq["obs"].device
+            except Exception:
+                index_device = torch.device("cpu")
+        idx = torch.randperm(total_episodes, device=index_device)[:num_select]
+        idx = idx.sort().values
+        return td_seq[idx]
+
     def _reset_buffer(self, task_idx=None):
         # move old task data to glob buffer
         if (
@@ -529,32 +610,14 @@ class OnlineContinualTrainer(Trainer):
                 td_seq = _convert_transitions_to_sequences(
                     transitions, self.cfg.episode_length + 1, t_idx
                 )
-                # we will remove "episodes" key in transitions and func "load" will add it back
-                # return
-                # td_seq = TensorDict(
-                #     {
-                #         "obs": obs_out,
-                #         "action": act_out,
-                #         "reward": rew_out,
-                #         "terminated": ter_out,
-                #         "task": task_out,
-                #     },
-                #     batch_size=(E, L),
-                # )
 
-                if getattr(self.cfg, "use_epi_select", False):
-                    # Use a default number if not specified in config
-                    num_select = getattr(self.cfg, "selected_epi_num", 1_000)
-                    print(f"Selecting best {num_select} episodes...")
-                    td_seq, _ = self.select_best_episodes(
-                        td_seq, num_episodes=num_select
-                    )
+                td_seq = self._select_replay_episodes(td_seq)
+
+                if int(td_seq.shape[0]) > 0:
+                    self.buffer_glob.load(td_seq)
+                    print(f"Moved {td_seq.shape[0]} episodes to glob buffer.")
                 else:
-                    slice = min(1000, td_seq.shape[0])
-                    td_seq = td_seq[:slice]
-
-                self.buffer_glob.load(td_seq)
-                print(f"Moved {td_seq.shape[0]} episodes to glob buffer.")
+                    print("Replay transfer selected 0 episodes; skipping global buffer load.")
             except Exception as e:
                 print(f"Error moving data to glob buffer: {e}")
 
@@ -690,16 +753,6 @@ class OnlineContinualTrainer(Trainer):
                     self.logger.log(train_metrics_single, "train")
                     self.logger.log(train_metrics_all, "train")
 
-                    # if (
-                    #     getattr(self.cfg, "use_dynamic_maintain", False)
-                    #     and task_idx > 0
-                    # ):
-                    #     dynamic_maintain_metrics.update(
-                    #         self.common_metrics(mode="single_all")
-                    #     )
-                    #     self.logger.log(dynamic_maintain_metrics, "dynamic_maintain")
-
-                    # add tds to replay buffer
                     self._ep_idx_1 = self.buffer.add(torch.cat(self._tds))
 
                 obs = self.env.reset(task_idx)

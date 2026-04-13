@@ -125,7 +125,5 @@ online_virtual_learning: true
 synthetic_buffer_size: 1_000_000
 
 # optimal flow
-use_frame_flow: false
-frame_num: 2
 
 num_samplers: 4

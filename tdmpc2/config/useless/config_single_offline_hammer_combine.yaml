@@ -101,7 +101,5 @@ resume: false
 continual_world: true
 refresh_buffer: false
 
-use_frame_flow: false
-
 concatenate_buffers: true
 concatenate_buffers_size: [4_000_000, 2_000_000]

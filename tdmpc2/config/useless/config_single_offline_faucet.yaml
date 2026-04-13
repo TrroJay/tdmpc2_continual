@@ -104,4 +104,3 @@ refresh_buffer: false
 # for customed buffer loading
 chosen_buffer_size: 1_000_000
 
-use_frame_flow: false
