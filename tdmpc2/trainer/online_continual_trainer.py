@@ -49,13 +49,6 @@ class OnlineContinualTrainer(Trainer):
             f"strategy={replay_transfer_strategy}, "
             f"num_episodes={replay_transfer_num}"
         )
-        if replay_transfer_strategy == "custom_select":
-            print("Using value-based replay transfer selection. Loading agent...")
-            assert os.path.exists(
-                self.cfg.old_agent_path
-            ), f"Checkpoint {self.cfg.old_agent_path} not found! Must be a valid filepath."
-            self.old_agent = deepcopy(self.agent)
-            self.old_agent.load_adapted_net(self.cfg.old_agent_path)
 
         self._init_buffer()
 
@@ -518,40 +511,28 @@ class OnlineContinualTrainer(Trainer):
 
     def _get_replay_transfer_cfg(self):
         """
-        Resolve replay transfer strategy and episode count for task->global replay transfer.
-        New fields:
-          - replay_transfer_strategy: custom_select | first_n | reservoir
-          - replay_transfer_num_episodes: int
-        Backward compatibility:
-          - If missing, fallback to old behavior: first_n + 1000.
+        Resolve transfer strategy and episode count for task->global replay transfer.
+        Missing fields keep old behavior: first_n + 1000.
         """
-        strategy = getattr(self.cfg, "replay_transfer_strategy", "first_n")
-
-        strategy = str(strategy).strip().lower()
-        if strategy == "epi_select":
-            strategy = "custom_select"
-
-        num_episodes = getattr(self.cfg, "replay_transfer_num_episodes", 1_000)
-
-        num_episodes = int(num_episodes)
+        strategy = str(
+            getattr(self.cfg, "replay_transfer_strategy", "first_n")
+        ).strip().lower()
+        num_episodes = int(getattr(self.cfg, "replay_transfer_num_episodes", 1_000))
         if num_episodes < 0:
             raise ValueError(
                 "replay_transfer_num_episodes must be non-negative, "
                 f"got {num_episodes}."
             )
-
-        valid_strategies = {"custom_select", "first_n", "reservoir"}
-        if strategy not in valid_strategies:
+        if strategy not in {"first_n", "reservoir"}:
             raise ValueError(
                 f"Unknown replay_transfer_strategy: {strategy}. "
-                "Supported values: custom_select, first_n, reservoir."
+                "Supported values: first_n, reservoir."
             )
-
         return strategy, num_episodes
 
-    def _select_replay_episodes(self, td_seq):
+    def _select_task_transfer_episodes(self, td_seq):
         """
-        Select episodes transferred from current task replay buffer to global replay buffer.
+        Select candidate episodes from current task replay before writing to global replay.
         """
         total_episodes = int(td_seq.shape[0])
         if total_episodes == 0:
@@ -560,36 +541,143 @@ class OnlineContinualTrainer(Trainer):
         strategy, requested_num = self._get_replay_transfer_cfg()
         num_select = min(requested_num, total_episodes)
 
-        if strategy == "custom_select":
-            print(
-                f"Replay transfer with custom_select: selecting {num_select}/{total_episodes} episodes..."
-            )
-            selected_td_seq, _ = self.select_best_episodes(
-                td_seq, num_episodes=num_select
-            )
-            return selected_td_seq
-
         if strategy == "first_n":
-            print(
-                f"Replay transfer with first_n: selecting {num_select}/{total_episodes} episodes..."
-            )
             return td_seq[:num_select]
 
-        # reservoir: uniformly sample N episodes from episode axis (without replacement).
-        print(
-            f"Replay transfer with reservoir: selecting {num_select}/{total_episodes} episodes..."
-        )
         if num_select == total_episodes:
             return td_seq
+
         index_device = td_seq.device
         if index_device is None:
-            try:
-                index_device = td_seq["obs"].device
-            except Exception:
-                index_device = torch.device("cpu")
+            index_device = td_seq["obs"].device
         idx = torch.randperm(total_episodes, device=index_device)[:num_select]
         idx = idx.sort().values
         return td_seq[idx]
+
+    def _extract_global_sequences(self):
+        """
+        Extract existing episode-aligned sequences from global replay buffer.
+        """
+        if not hasattr(self, "buffer_glob") or self.buffer_glob.num_eps <= 0:
+            return None
+
+        target_len = self.cfg.episode_length + 1
+        total_steps = min(self.buffer_glob.capacity, self.buffer_glob.num_eps * target_len)
+        if total_steps <= 0:
+            return None
+
+        td = self.buffer_glob._buffer._storage._storage[:total_steps]
+        obs = td["obs"]
+        act = td["action"]
+        rew = td["reward"]
+        ter = td["terminated"]
+        task = td["task"].to(torch.long)
+        epi = td["episode"].to(torch.long)
+
+        order = torch.argsort(epi, stable=True)
+        epi_sorted = epi[order]
+        splits = torch.where(epi_sorted[1:] != epi_sorted[:-1])[0] + 1
+        groups = torch.tensor_split(order, splits.tolist())
+
+        kept = []
+        for g in groups:
+            if g.numel() != target_len:
+                continue
+            if not torch.isnan(act[g[0]]).any():
+                continue
+            kept.append(g)
+
+        if len(kept) == 0:
+            return None
+
+        E = len(kept)
+        L = target_len
+        obs_dim = obs.shape[1]
+        act_dim = act.shape[1]
+        dev = obs.device
+
+        obs_out = torch.empty(E, L, obs_dim, dtype=obs.dtype, device=dev)
+        act_out = torch.empty(E, L, act_dim, dtype=act.dtype, device=dev)
+        rew_out = torch.empty(E, L, dtype=rew.dtype, device=dev)
+        ter_out = torch.empty(E, L, dtype=ter.dtype, device=dev)
+        task_out = torch.empty(E, L, dtype=task.dtype, device=dev)
+
+        for e, g in enumerate(kept):
+            obs_out[e] = obs[g]
+            act_out[e] = act[g]
+            rew_out[e] = rew[g]
+            ter_out[e] = ter[g]
+            task_out[e] = task[g]
+
+        return TensorDict(
+            {
+                "obs": obs_out,
+                "action": act_out,
+                "reward": rew_out,
+                "terminated": ter_out,
+                "task": task_out,
+            },
+            batch_size=(E, L),
+            device=dev,
+        )
+
+    def _rebalance_and_reload_global_buffer(self, new_td_seq, task_idx):
+        """
+        Rebalance global replay by per-task quota and rebuild global buffer.
+        """
+        target_len = self.cfg.episode_length + 1
+        episode_capacity = self.cfg.glob_buffer_size // target_len
+        k = int(task_idx) + 1
+        quota = episode_capacity // k
+
+        eviction_strategy = getattr(self.cfg, "replay_eviction_strategy", "random_within_task")
+        if eviction_strategy != "random_within_task":
+            raise ValueError(
+                f"Unsupported replay_eviction_strategy: {eviction_strategy}. "
+                "Supported values: random_within_task."
+            )
+
+        old_td_seq = self._extract_global_sequences()
+        merged_parts = []
+
+        if old_td_seq is not None and int(old_td_seq.shape[0]) > 0 and quota > 0:
+            old_task_ids = old_td_seq["task"][:, 0].to(torch.long)
+            for old_task in torch.unique(old_task_ids).tolist():
+                old_idx = torch.where(old_task_ids == old_task)[0]
+                if old_idx.numel() > quota:
+                    pick = torch.randperm(old_idx.numel(), device=old_idx.device)[:quota]
+                    old_idx = old_idx[pick]
+                old_idx = old_idx.sort().values
+                merged_parts.append(old_td_seq[old_idx])
+
+        if quota > 0 and int(new_td_seq.shape[0]) > quota:
+            new_device = new_td_seq.device if new_td_seq.device is not None else new_td_seq["obs"].device
+            pick = torch.randperm(int(new_td_seq.shape[0]), device=new_device)[:quota]
+            pick = pick.sort().values
+            new_td_seq = new_td_seq[pick]
+
+        if quota > 0 and int(new_td_seq.shape[0]) > 0:
+            merged_parts.append(new_td_seq)
+
+        rebuilt_td_seq = None
+        for part in merged_parts:
+            rebuilt_td_seq = part if rebuilt_td_seq is None else torch.cat([rebuilt_td_seq, part], dim=0)
+
+        _cfg_glob = deepcopy(self.cfg)
+        _cfg_glob.buffer_size = self.cfg.glob_buffer_size
+        self.buffer_glob = Buffer(_cfg_glob)
+
+        if rebuilt_td_seq is not None and int(rebuilt_td_seq.shape[0]) > 0:
+            self.buffer_glob.load(rebuilt_td_seq)
+            print(
+                f"Rebalanced global buffer loaded {rebuilt_td_seq.shape[0]} episodes "
+                f"(quota={quota}, k={k}, capacity={episode_capacity})."
+            )
+        else:
+            print(
+                f"Rebalanced global buffer is empty "
+                f"(quota={quota}, k={k}, capacity={episode_capacity})."
+            )
 
     def _reset_buffer(self, task_idx=None):
         # move old task data to glob buffer
@@ -611,13 +699,37 @@ class OnlineContinualTrainer(Trainer):
                     transitions, self.cfg.episode_length + 1, t_idx
                 )
 
-                td_seq = self._select_replay_episodes(td_seq)
+                td_seq = self._select_task_transfer_episodes(td_seq)
 
-                if int(td_seq.shape[0]) > 0:
-                    self.buffer_glob.load(td_seq)
-                    print(f"Moved {td_seq.shape[0]} episodes to glob buffer.")
-                else:
+                if int(td_seq.shape[0]) == 0:
                     print("Replay transfer selected 0 episodes; skipping global buffer load.")
+                else:
+                    target_len = self.cfg.episode_length + 1
+                    episode_capacity = self.cfg.glob_buffer_size // target_len
+                    current_eps = min(int(self.buffer_glob.num_eps), episode_capacity)
+                    remaining_eps = max(0, episode_capacity - current_eps)
+
+                    replay_append_if_space = bool(
+                        getattr(self.cfg, "replay_append_if_space", True)
+                    )
+                    replay_balance_when_full = bool(
+                        getattr(self.cfg, "replay_balance_when_full", False)
+                    )
+
+                    if replay_append_if_space and int(td_seq.shape[0]) <= remaining_eps:
+                        self.buffer_glob.load(td_seq)
+                        print(
+                            f"Appended {td_seq.shape[0]} episodes to global buffer "
+                            f"(remaining before append={remaining_eps})."
+                        )
+                    elif replay_balance_when_full:
+                        self._rebalance_and_reload_global_buffer(td_seq, t_idx)
+                    else:
+                        self.buffer_glob.load(td_seq)
+                        print(
+                            f"Appended {td_seq.shape[0]} episodes to global buffer without rebalance "
+                            f"(remaining before append={remaining_eps})."
+                        )
             except Exception as e:
                 print(f"Error moving data to glob buffer: {e}")
 

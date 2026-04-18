@@ -145,12 +145,13 @@ def parse_cfg(cfg: OmegaConf) -> OmegaConf:
                 "task_model_dim/task_head_dim must be non-negative. "
                 f"Got {cfg.task_model_dim}/{cfg.task_head_dim}."
             )
-            assert cfg.task_model_dim + cfg.task_head_dim == 96, (
-                "split_model_head currently only supports total task dim = 96. "
-                f"Got {cfg.task_model_dim + cfg.task_head_dim}."
+            total_split_dim = cfg.task_model_dim + cfg.task_head_dim
+            assert total_split_dim > 0, (
+                "split_model_head requires at least one positive task branch dim. "
+                f"Got task_model_dim={cfg.task_model_dim}, task_head_dim={cfg.task_head_dim}."
             )
 
-            cfg.task_dim = 96
+            cfg.task_dim = total_split_dim
             cfg.encoder_task_dim = cfg.task_model_dim
             cfg.dynamics_task_dim = cfg.task_model_dim
             cfg.head_task_dim = cfg.task_head_dim
