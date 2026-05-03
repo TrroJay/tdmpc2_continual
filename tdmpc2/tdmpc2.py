@@ -77,6 +77,20 @@ class TDMPC2(torch.nn.Module):
 
         self.scaler = torch.amp.GradScaler()
         self.optim_mode = "single"
+        task_emb_update_mode = self._task_emb_update_mode()
+        valid_modes = {"all", "model_all_head_current"}
+        if task_emb_update_mode not in valid_modes:
+            raise ValueError(
+                f"Unknown task_emb_update_mode: {task_emb_update_mode}. "
+                "Supported values: all, model_all_head_current."
+            )
+        if task_emb_update_mode == "model_all_head_current":
+            task_emb_mode = getattr(self.cfg, "task_emb_mode", "none")
+            if task_emb_mode not in {"split_model_head", "split_dyn_head_noenc"}:
+                raise ValueError(
+                    "task_emb_update_mode=model_all_head_current requires "
+                    "task_emb_mode in {split_model_head, split_dyn_head_noenc}."
+                )
 
     def _task_embedding_parameters(self):
         params = []
@@ -85,6 +99,82 @@ class TDMPC2(torch.nn.Module):
             if module is not None:
                 params.extend(list(module.parameters()))
         return params
+
+    def _task_emb_update_mode(self):
+        return getattr(self.cfg, "task_emb_update_mode", "all")
+
+    def _should_mask_head_task_emb(self, current_task):
+        return (
+            self._task_emb_update_mode() == "model_all_head_current"
+            and current_task is not None
+            and getattr(self.model, "_task_emb_head", None) is not None
+        )
+
+    def _current_task_index(self, current_task, num_tasks):
+        if isinstance(current_task, torch.Tensor):
+            if current_task.numel() != 1:
+                raise ValueError(
+                    "current_task must be a scalar task id when task_emb_update_mode="
+                    "model_all_head_current."
+                )
+            current_task = int(current_task.item())
+        else:
+            current_task = int(current_task)
+        if current_task < 0 or current_task >= num_tasks:
+            raise ValueError(
+                f"current_task index out of range: {current_task}. "
+                f"Expected 0 <= current_task < {num_tasks}."
+            )
+        return current_task
+
+    @torch.no_grad()
+    def _snapshot_frozen_head_task_emb(self, current_task):
+        if not self._should_mask_head_task_emb(current_task):
+            return None
+
+        emb = self.model._task_emb_head
+        num_tasks = emb.weight.shape[0]
+        current_task = self._current_task_index(current_task, num_tasks)
+
+        frozen_mask = torch.ones(
+            num_tasks, dtype=torch.bool, device=emb.weight.device
+        )
+        frozen_mask[current_task] = False
+        return {
+            "module": emb,
+            "mask": frozen_mask,
+            "weight": emb.weight.detach()[frozen_mask].clone(),
+        }
+
+    @torch.no_grad()
+    def _restore_frozen_head_task_emb(self, snapshot):
+        if snapshot is None:
+            return
+        emb = snapshot["module"]
+        emb.weight[snapshot["mask"]].copy_(snapshot["weight"])
+
+    @torch.no_grad()
+    def _mask_head_task_emb_grad_and_state(self, current_task):
+        if not self._should_mask_head_task_emb(current_task):
+            return
+
+        emb = self.model._task_emb_head
+        num_tasks = emb.weight.shape[0]
+        current_task = self._current_task_index(current_task, num_tasks)
+        frozen_mask = torch.ones(
+            num_tasks, dtype=torch.bool, device=emb.weight.device
+        )
+        frozen_mask[current_task] = False
+
+        if emb.weight.grad is not None:
+            emb.weight.grad[frozen_mask] = 0
+
+        state = self.optim.state.get(emb.weight, None)
+        if state:
+            for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                value = state.get(key, None)
+                if torch.is_tensor(value) and value.shape == emb.weight.shape:
+                    value[frozen_mask] = 0
 
     @property
     def plan(self):
@@ -561,7 +651,20 @@ class TDMPC2(torch.nn.Module):
             next_z, action, task, return_type="min", target=True
         ) # (Horizon, Batch, 1)
 
-    def _update(self, obs, action, reward, terminated, task=None, pi_batch_size=None):
+    def _update(
+        self,
+        obs,
+        action,
+        reward,
+        terminated,
+        task=None,
+        pi_batch_size=None,
+        current_task=None,
+    ):
+        head_task_emb_snapshot = self._snapshot_frozen_head_task_emb(current_task)
+        # Clear stale grads (e.g., from previous policy updates) before model backward.
+        self.optim.zero_grad(set_to_none=True)
+
         # Compute targets
         
         with torch.no_grad():
@@ -664,6 +767,7 @@ class TDMPC2(torch.nn.Module):
         # total_loss.backward()
         self.scaler.scale(total_loss).backward()
         self.scaler.unscale_(self.optim)
+        self._mask_head_task_emb_grad_and_state(current_task)
 
         grad_norm = torch.nn.utils.clip_grad_norm_(
             self.model.parameters(), self.cfg.grad_clip_norm
@@ -672,6 +776,7 @@ class TDMPC2(torch.nn.Module):
         # self.optim.step()
         self.scaler.step(self.optim)
         self.scaler.update()
+        self._restore_frozen_head_task_emb(head_task_emb_snapshot)
 
         self.optim.zero_grad(set_to_none=True)
 
@@ -683,6 +788,8 @@ class TDMPC2(torch.nn.Module):
             if task_pi is not None:
                 task_pi = task_pi[:pi_batch_size]
         pi_info = self.update_pi(zs_pi, task_pi)
+        self._restore_frozen_head_task_emb(head_task_emb_snapshot)
+        self.optim.zero_grad(set_to_none=True)
 
         # Update target Q-functions
         self.model.soft_update_target_Q()
@@ -857,7 +964,7 @@ class TDMPC2(torch.nn.Module):
 
         return info.detach().mean()
 
-    def update(self, buffer, buffer_glob=None, mode="basic"):
+    def update(self, buffer, buffer_glob=None, mode="basic", current_task=None):
         """
         Main update function. Corresponds to one iteration of model learning.
 
@@ -906,6 +1013,8 @@ class TDMPC2(torch.nn.Module):
             kwargs["task"] = task
         if pi_batch_size is not None:
             kwargs["pi_batch_size"] = pi_batch_size
+        if current_task is not None:
+            kwargs["current_task"] = current_task
 
         torch.compiler.cudagraph_mark_step_begin()
         return self._update(obs, action, reward, terminated, **kwargs)

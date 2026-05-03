@@ -21,9 +21,9 @@ from envs import make_env
 from tdmpc2 import TDMPC2
 from trainer.offline_trainer import OfflineTrainer
 from trainer.online_trainer import OnlineTrainer
-from trainer.offline_continual_trainer import OfflineContinualTrainer
-from trainer.online_single_continual_trainer import OnlineSingleContinualTrainer
-from trainer.online_virtual_trainer import OnlineVirtualTrainer
+from trainer.useless.offline_continual_trainer import OfflineContinualTrainer
+from trainer.useless.online_single_continual_trainer import OnlineSingleContinualTrainer
+from trainer.useless.online_virtual_trainer import OnlineVirtualTrainer
 from trainer.online_continual_trainer import OnlineContinualTrainer
 from common.logger import Logger
 

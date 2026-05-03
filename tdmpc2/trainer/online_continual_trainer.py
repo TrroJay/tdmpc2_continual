@@ -906,9 +906,14 @@ class OnlineContinualTrainer(Trainer):
                             self.buffer,
                             self.buffer_glob,
                             mode=update_mode,
+                            current_task=task_idx,
                         )
                     else:
-                        _train_metrics = self.agent.update(self.buffer, mode="basic")
+                        _train_metrics = self.agent.update(
+                            self.buffer,
+                            mode="basic",
+                            current_task=task_idx,
+                        )
                     # if (
                     #     getattr(self.cfg, "use_dynamic_maintain", False)
                     #     and task_idx > 0

@@ -61,6 +61,10 @@ use_task_embedding: true
 task_emb_mode: split_model_head # none | legacy_shared | split_model_head | split_dyn_head_noenc
 task_model_dim: 64
 task_head_dim: 64
+# task embedding update control
+# all: current behavior
+# model_all_head_current: _task_emb_model fully trainable; _task_emb_head only current task row trainable
+task_emb_update_mode: model_all_head_current
 # Example presets:
 # split_model_head (32/64): use_task_embedding=true, task_emb_mode=split_model_head, task_model_dim=32, task_head_dim=64
 # split_model_head (64/32): use_task_embedding=true, task_emb_mode=split_model_head, task_model_dim=64, task_head_dim=32

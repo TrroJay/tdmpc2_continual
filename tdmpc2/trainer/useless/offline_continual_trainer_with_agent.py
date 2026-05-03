@@ -16,7 +16,7 @@ from trainer.base import Trainer
 import torch.profiler
 from torch.profiler import profile, ProfilerActivity, record_function
 
-from ..tdmpc2 import TDMPC2
+from ...tdmpc2 import TDMPC2
 
 
 class OfflineContinualTrainerWithAgent(Trainer):
