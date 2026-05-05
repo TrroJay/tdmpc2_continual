@@ -11,6 +11,121 @@ import threading
 from contextlib import contextmanager
 
 
+def transitions_to_sequences(td, target_len, task_index=None, allow_empty=False):
+    """Convert transition-major buffer storage into episode-major sequences."""
+    obs = td["obs"]
+    act = td["action"]
+    rew = td["reward"]
+    ter = td["terminated"]
+    epi = td["episode"].to(torch.long)
+    task = td.get("task", None)
+
+    order = torch.argsort(epi, stable=True)
+    epi_sorted = epi[order]
+    splits = torch.where(epi_sorted[1:] != epi_sorted[:-1])[0] + 1
+    groups = torch.tensor_split(order, splits.tolist())
+
+    kept = []
+    for g in groups:
+        if g.numel() == target_len and torch.isnan(act[g[0]]).any():
+            kept.append(g)
+
+    if len(kept) == 0:
+        if allow_empty:
+            return None
+        raise RuntimeError(
+            f"Cannot find any trajectory with length={target_len} and first action as NaN."
+        )
+
+    E = len(kept)
+    L = target_len
+    dev = obs.device
+    obs_out = torch.empty(E, L, obs.shape[1], dtype=obs.dtype, device=dev)
+    act_out = torch.empty(E, L, act.shape[1], dtype=act.dtype, device=dev)
+    rew_out = torch.empty(E, L, dtype=rew.dtype, device=dev)
+    ter_out = torch.empty(E, L, dtype=ter.dtype, device=dev)
+    if task_index is None and task is not None:
+        task = task.to(torch.long)
+        task_out = torch.empty(E, L, dtype=task.dtype, device=dev)
+    else:
+        task_out = torch.full(
+            (E, L), int(task_index or 0), dtype=torch.long, device=dev
+        )
+
+    for e, g in enumerate(kept):
+        obs_out[e] = obs[g]
+        act_out[e] = act[g]
+        rew_out[e] = rew[g]
+        ter_out[e] = ter[g]
+        if task_index is None and task is not None:
+            task_out[e] = task[g]
+
+    return TensorDict(
+        {
+            "obs": obs_out,
+            "action": act_out,
+            "reward": rew_out,
+            "terminated": ter_out,
+            "task": task_out,
+        },
+        batch_size=(E, L),
+        device=dev,
+    )
+
+
+def process_buffer_file(path, task_index, target_len):
+    """Load a saved buffer file and normalize it to [episodes, length] TensorDict."""
+
+    def is_seq_tensordict(x):
+        return isinstance(x, TensorDict) and "obs" in x.keys() and x["obs"].ndim == 3
+
+    def is_transition_tensordict(x):
+        return (
+            isinstance(x, TensorDict)
+            and all(k in x.keys() for k in ("obs", "action", "reward", "terminated", "episode"))
+            and x["obs"].ndim == 2
+        )
+
+    obj = torch.load(path, map_location="cpu", weights_only=False)
+    metadata = {}
+
+    if is_seq_tensordict(obj):
+        td = obj
+        metadata["num_eps"] = td.shape[0]
+        metadata["capacity"] = td.shape[0]
+    elif isinstance(obj, dict) and "buffer_data" in obj:
+        metadata.update({k: obj[k] for k in ("num_eps", "capacity", "step", "cfg") if k in obj})
+        inner = obj["buffer_data"]
+        if is_seq_tensordict(inner):
+            td = inner
+        elif is_transition_tensordict(inner):
+            td = transitions_to_sequences(inner, target_len, task_index=task_index)
+            metadata["num_eps"] = td.shape[0]
+        else:
+            raise TypeError(f"Unsupported buffer_data structure: {type(inner)}")
+    else:
+        raise TypeError(
+            f"Unsupported buffer file top-level type: {type(obj)}. "
+            "Expected TensorDict or dict with buffer_data."
+        )
+
+    if not isinstance(td, TensorDict):
+        raise TypeError("Processed buffer data is not a TensorDict.")
+    if "obs" not in td.keys() or td["obs"].ndim != 3:
+        raise ValueError("Processed buffer data must include obs with shape [E, L, obs_dim].")
+    if td.shape[1] != target_len:
+        raise AssertionError(
+            f"Sequence length {td.shape[1]} does not match target_len={target_len}."
+        )
+
+    if "task" not in td.keys() or td["task"].shape != td.shape[:2]:
+        E, L = td.shape[:2]
+        dev = td["obs"].device
+        td.set("task", torch.full((E, L), int(task_index), dtype=torch.long, device=dev))
+
+    return td, metadata
+
+
 class Buffer:
     """
     Replay buffer for TD-MPC2 training. Based on torchrl.
@@ -137,6 +252,30 @@ class Buffer:
         # todo: transfer long episodes into multiple shorter sequences
         td = self._buffer.sample().view(-1, self.cfg.horizon + 1).permute(1, 0)
         return self._prepare_batch(td)
+
+    def to_episode_sequences(
+        self, target_len=None, task_index=None, allow_empty=True
+    ):
+        """Return stored transitions as episode-major TensorDict sequences."""
+        if self._num_eps <= 0 or not hasattr(self, "_buffer"):
+            if allow_empty:
+                return None
+            raise RuntimeError("Cannot export sequences from an empty buffer.")
+
+        target_len = target_len or self.cfg.episode_length + 1
+        total_steps = min(self._capacity, self._num_eps * target_len)
+        if total_steps <= 0:
+            if allow_empty:
+                return None
+            raise RuntimeError("Cannot export sequences from an empty buffer.")
+
+        storage = self._buffer._storage._storage[:total_steps]
+        return transitions_to_sequences(
+            storage,
+            target_len,
+            task_index=task_index,
+            allow_empty=allow_empty,
+        )
 
     # note: save the buffer to disk for continual learning
     def save_buffer(self, filepath, step):
