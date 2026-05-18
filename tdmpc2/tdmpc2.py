@@ -1,4 +1,7 @@
+from copy import deepcopy
+
 import torch
+import torch.nn.functional as F
 
 from common.scale import RunningScale, MultiTaskRunningScale
 from common.world_model import WorldModel
@@ -74,6 +77,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
 
         self.scaler = torch.amp.GradScaler()
         self.optim_mode = "single"
+        self._old_global_teacher = None
         task_emb_update_mode = self._task_emb_update_mode()
         valid_modes = {"all", "model_all_head_current"}
         if task_emb_update_mode not in valid_modes:
@@ -88,6 +92,14 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
                     "task_emb_update_mode=model_all_head_current requires "
                     "task_emb_mode in {split_model_head, split_dyn_head_noenc}."
                 )
+
+    def snapshot_old_global_teacher(self):
+        self._old_global_teacher = deepcopy(self.model).eval()
+        for param in self._old_global_teacher.parameters():
+            param.requires_grad_(False)
+
+    def clear_old_global_teacher(self):
+        self._old_global_teacher = None
 
     def _task_embedding_parameters(self):
         params = []
@@ -330,7 +342,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         print(f"Successfully loaded weights from {fp} with task embedding adaptation.")
 
     @torch.no_grad()
-    def act(self, obs, t0=False, eval_mode=False, task=None, mode="online"):
+    def act(self, obs, t0=False, eval_mode=False, task=None, mode="online", force_policy=False):
         """
         Select an action by planning in the latent space of the world model.
 
@@ -339,6 +351,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
                 t0 (bool): Whether this is the first observation in the episode.
                 eval_mode (bool): Whether to use the mean of the action distribution.
                 task (int): Task index (only used for multi-task experiments).
+                force_policy (bool): If True, bypass MPC and use policy net directly.
 
         Returns:
                 torch.Tensor: Action to take in the environment.
@@ -348,7 +361,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
             if task is not None:
                 task = torch.tensor([task], device=self.device)
             # In online training, we use MPC for action selection
-            if self.cfg.mpc:
+            if self.cfg.mpc and not force_policy:
                 return self.plan(obs, t0=t0, eval_mode=eval_mode, task=task).cpu()
             z = self.model.encode(obs, task)
             action, info = self.model.pi(z, task)
@@ -360,7 +373,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
             # print("obs shape in virtual mode:", obs.shape)
             if task is not None:
                 task = torch.tensor([task], device=self.device)
-            if self.cfg.mpc:
+            if self.cfg.mpc and not force_policy:
                 return self.plan(
                     obs,
                     t0=t0,
@@ -428,7 +441,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
                 capturable=True,
             )
 
-    def update_pi(self, zs, task):
+    def update_pi(self, zs, task, obs=None, current_task=None):
         """
         Update policy using a sequence of latent states.
 
@@ -439,7 +452,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         Returns:
                 float: Loss of the policy update.
         """
-        action, info = self.model.pi(zs, task)
+        action, pi_info = self.model.pi(zs, task)
         qs = self.model.Q(zs, action, task, return_type="avg", detach=True)
 
         self.scale.update(
@@ -447,12 +460,57 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         )  # scale Q values according to tasks, use only real data
         qs = self.scale(qs,task)
 
-        # Loss is a weighted sum of Q-values
         rho = torch.pow(self.cfg.rho, torch.arange(len(qs), device=self.device))
-        pi_loss = (
-            -(self.cfg.entropy_coef * info["scaled_entropy"] + qs).mean(dim=(1, 2))
+        pi_maxq_loss = (
+            -(self.cfg.entropy_coef * pi_info["scaled_entropy"] + qs).mean(dim=(1, 2))
             * rho
         ).mean()
+
+        pi_bc_current_weighted = pi_maxq_loss.new_zeros(())
+        pi_bc_old_weighted = pi_maxq_loss.new_zeros(())
+        if (
+            self.optim_mode == "glob"
+            and getattr(self.cfg, "global_bc_enable", False)
+            and task is not None
+            and current_task is not None
+        ):
+            current_task = int(current_task)
+            old_mode = self.model.pi_mode
+            curr_mask = task == current_task
+            old_mask = task < current_task
+
+            if curr_mask.any():
+                with torch.no_grad():
+                    self.model.set_pi_mode("single")
+                    _, curr_teacher_info = self.model.pi(zs[:, curr_mask], task[curr_mask])
+                    self.model.set_pi_mode(old_mode)
+                curr_loss = F.mse_loss(
+                    pi_info["mean"][:, curr_mask], curr_teacher_info["mean"].detach()
+                )
+                pi_bc_current_weighted = (
+                    getattr(self.cfg, "global_bc_current_coef", 0.0) * curr_loss
+                )
+
+            old_teacher = getattr(self, "_old_global_teacher", None)
+            if old_mask.any() and old_teacher is not None and obs is not None:
+                with torch.no_grad():
+                    old_teacher.set_pi_mode("glob")
+                    old_obs = obs[:, old_mask]
+                    old_task = task[old_mask]
+                    if old_obs.shape[-1] == self.cfg.latent_dim:
+                        old_zs = old_obs
+                    else:
+                        old_zs = old_teacher.encode(old_obs, old_task)
+                    _, old_teacher_info = old_teacher.pi(old_zs, old_task)
+                old_loss = F.mse_loss(
+                    pi_info["mean"][:, old_mask], old_teacher_info["mean"].detach()
+                )
+                pi_bc_old_weighted = (
+                    getattr(self.cfg, "global_bc_old_coef", 0.0) * old_loss
+                )
+            self.model.set_pi_mode(old_mode)
+
+        pi_loss = pi_maxq_loss + pi_bc_current_weighted + pi_bc_old_weighted
         pi_loss.backward()
         if self.optim_mode == "glob":
             policy_params = self.model._pi_glob.parameters()
@@ -472,9 +530,11 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         info = TensorDict(
             {
                 "pi_loss": pi_loss,
+                "pi_maxq_loss": pi_maxq_loss,
+                "pi_bc_current_weighted": pi_bc_current_weighted,
+                "pi_bc_old_weighted": pi_bc_old_weighted,
                 "pi_grad_norm": pi_grad_norm,
-                "pi_entropy": info["entropy"],
-                "pi_scaled_entropy": info["scaled_entropy"],
+                "pi_entropy": pi_info["entropy"],
                 "pi_scale": self.scale.value,
             }
         )

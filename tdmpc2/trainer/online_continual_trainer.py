@@ -88,9 +88,10 @@ class OnlineContinualTrainer(
                 steps_per_second=return_step / elapsed_time,
             )
 
-    def _eval(self, tasks):
+    def _eval(self, tasks, force_policy=False, avg_seen_only=False):
         results = dict()
         all_rewards, all_successes = [], []
+        seen_rewards, seen_successes = [], []
         seen_task_names = set()
 
         for t_idx, task_name in enumerate(tasks):
@@ -112,6 +113,7 @@ class OnlineContinualTrainer(
                         eval_mode=True,
                         task=t_idx,
                         mode="online",
+                        force_policy=force_policy,
                     )
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
@@ -123,6 +125,9 @@ class OnlineContinualTrainer(
             task_success = np.nanmean(ep_successes)
             all_rewards.append(task_reward)
             all_successes.append(task_success)
+            if not avg_seen_only or t_idx <= self._curr_task_idx:
+                seen_rewards.append(task_reward)
+                seen_successes.append(task_success)
 
             # Unique keys avoid collisions in CW20 where task names can repeat.
             results[f"episode_reward_t{t_idx}+{task_name}"] = task_reward
@@ -139,17 +144,19 @@ class OnlineContinualTrainer(
                 results[f"episode_reward+repeat/{t_idx}/{task_name}"] = task_reward
                 results[f"episode_success+repeat/{t_idx}/{task_name}"] = task_success
 
-        if len(tasks) > 1 and len(all_rewards) > 0:
+        avg_rewards = seen_rewards if avg_seen_only else all_rewards
+        avg_successes = seen_successes if avg_seen_only else all_successes
+        if len(tasks) > 1 and len(avg_rewards) > 0:
             results.update(
                 {
-                    "episode_reward_avg": np.nanmean(all_rewards),
-                    "episode_success_avg": np.nanmean(all_successes),
+                    "episode_reward_avg": np.nanmean(avg_rewards),
+                    "episode_success_avg": np.nanmean(avg_successes),
                 }
             )
 
         return results
 
-    def eval(self, mode="single"):
+    def eval(self, mode="single", force_policy=False):
         """Evaluate a TD-MPC2 agent."""
         addi_task_num = 1 if self._curr_task_idx == len(self.tasks) - 1 else 2
         curr_idx = min(self._curr_task_idx, len(self.tasks) - 1)
@@ -166,7 +173,11 @@ class OnlineContinualTrainer(
         if mode not in mode_map:
             raise ValueError(f"Unknown eval mode: {mode}")
 
-        return self._eval(mode_map[mode])
+        return self._eval(
+            mode_map[mode],
+            force_policy=force_policy,
+            avg_seen_only=mode == "glob",
+        )
 
     def _record_continual_eval_snapshot(self, eval_metrics, phase, active_env=None):
         """Store eval snapshots for post-hoc continual metrics (AP/FGT/nFWT)."""
@@ -190,7 +201,8 @@ class OnlineContinualTrainer(
             self.agent.reset_pi_optim(mode="single")
         elif mode == "glob":
             self.agent.model.set_pi_mode("glob")
-            # self.agent.model.reset_pi_network()
+            if getattr(self.cfg, "global_policy_init", "carry_over") == "reset":
+                self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="glob")
         elif mode == "all":
             self.agent = self.agent.__class__(self.cfg)
@@ -320,8 +332,25 @@ class OnlineContinualTrainer(
                     obs, t0=len(self._tds) == 1, task=task_idx, mode="online"
                 )
             else:
-                # random collection during seeding
-                action = self.env.rand_act()
+                use_global_seed = (
+                    getattr(self.cfg, "single_seed_use_global_policy", False)
+                    and task_idx > 0
+                    and np.random.rand()
+                    < getattr(self.cfg, "single_seed_global_ratio", 0.3)
+                )
+                if use_global_seed:
+                    old_pi_mode = self.agent.model.pi_mode
+                    self.agent.model.set_pi_mode("glob")
+                    action = self.agent.act(
+                        obs,
+                        t0=len(self._tds) == 1,
+                        eval_mode=False,
+                        task=task_idx,
+                        mode="online",
+                    )
+                    self.agent.model.set_pi_mode(old_pi_mode)
+                else:
+                    action = self.env.rand_act()
             obs, reward, done, info = self.env.step(action)
             # create and store step to TensorDict by episode
             self._tds.append(
@@ -400,24 +429,43 @@ class OnlineContinualTrainer(
     def _train_global(self, curr_task_idx):
 
         train_metrics = {}
+        glob_train_keys = (
+            "value_loss",
+            "total_loss",
+            "pi_loss",
+            "pi_maxq_loss",
+            "pi_bc_current_weighted",
+            "pi_bc_old_weighted",
+            "pi_grad_norm",
+            "pi_entropy",
+            "pi_scale",
+        )
 
         while self._curr_step < self.cfg.glob_steps:  # the interation steps
 
             # Evaluate agent periodically
 
             if self._curr_step % self.cfg.glob_eval_freq == 0 or self._curr_step == 1:
-                eval_metrics = self.eval(mode="glob")
-                eval_metrics.update(self.common_metrics(mode="glob_all"))
+                if getattr(self.cfg, "glob_eval_mpc_policy", True):
+                    eval_metrics = self.eval(mode="glob")
+                    eval_metrics.update(self.common_metrics(mode="glob_all"))
 
-                self.logger.log(eval_metrics, "glob_eval")
-                self._record_continual_eval_snapshot(eval_metrics, phase="glob_eval")
+                    self.logger.log(eval_metrics, "glob_eval")
+                    self._record_continual_eval_snapshot(eval_metrics, phase="glob_eval")
+
+                if getattr(self.cfg, "glob_eval_policy_only", False):
+                    eval_metrics_policy = self.eval(mode="glob", force_policy=True)
+                    eval_metrics_policy.update(self.common_metrics(mode="glob_all"))
+                    self.logger.log(eval_metrics_policy, "glob_eval_policy_only")
 
             # Pretrain agent with global buffer
             if self._curr_step == 0:
                 print("Pretraining agent on global buffer data...")
                 if self.cfg.seed_steps > 0:
                     for _ in range(self.cfg.seed_steps):
-                        _train_metrics = self.agent.virtual_update(self.buffer_glob)
+                        _train_metrics = self.agent.virtual_update(
+                            self.buffer_glob, current_task=curr_task_idx
+                        )
                     train_metrics.update(_train_metrics)
 
             if self._curr_step >= self.cfg.seed_steps:
@@ -428,12 +476,24 @@ class OnlineContinualTrainer(
                     num_updates = 1
                 if num_updates > 0:
                     for _ in range(num_updates):
-                        _train_metrics = self.agent.virtual_update(self.buffer_glob)
+                        _train_metrics = self.agent.virtual_update(
+                            self.buffer_glob, current_task=curr_task_idx
+                        )
                     train_metrics.update(_train_metrics)
 
             self._step_2 += 1
             self._curr_step += 1
             self._cl_total_steps += 1
+
+            glob_log_freq = getattr(self.cfg, "glob_log_freq", 100)
+            if train_metrics and self._step_2 % glob_log_freq == 0:
+                log_metrics = {
+                    key: train_metrics[key]
+                    for key in glob_train_keys
+                    if key in train_metrics
+                }
+                log_metrics.update(self.common_metrics(mode="glob_all"))
+                self.logger.log(log_metrics, "glob_train")
 
     def train_complete(self):
 
@@ -446,6 +506,8 @@ class OnlineContinualTrainer(
             )
 
             if self._curr_task_idx > 0:
+                if getattr(self.cfg, "global_bc_enable", False):
+                    self.agent.snapshot_old_global_teacher()
                 self._reset_networks("single")
 
             self._curr_step = 0
@@ -458,18 +520,27 @@ class OnlineContinualTrainer(
             self._curr_step = 0
             self._train_global(self._curr_task_idx)
 
+            if getattr(self.cfg, "global_bc_enable", False):
+                self.agent.clear_old_global_teacher()
+
             self._curr_task_idx += 1
 
             # self.logger.log(final_eval_metrics, "eval")
 
-        final_eval_metrics = self.eval(mode="all")
-        final_eval_metrics.update(self.common_metrics(mode="glob_all"))
-        self.logger.log(final_eval_metrics, "glob_eval")
-        self._record_continual_eval_snapshot(
-            final_eval_metrics,
-            phase="final_all_eval",
-            active_env=len(self.tasks) - 1,
-        )
+        if getattr(self.cfg, "glob_eval_mpc_policy", True):
+            final_eval_metrics = self.eval(mode="all")
+            final_eval_metrics.update(self.common_metrics(mode="glob_all"))
+            self.logger.log(final_eval_metrics, "glob_eval")
+            self._record_continual_eval_snapshot(
+                final_eval_metrics,
+                phase="final_all_eval",
+                active_env=len(self.tasks) - 1,
+            )
+
+        if getattr(self.cfg, "glob_eval_policy_only", False):
+            final_eval_metrics_policy = self.eval(mode="all", force_policy=True)
+            final_eval_metrics_policy.update(self.common_metrics(mode="glob_all"))
+            self.logger.log(final_eval_metrics_policy, "glob_eval_policy_only")
 
         self.logger.finish(self.agent)
 

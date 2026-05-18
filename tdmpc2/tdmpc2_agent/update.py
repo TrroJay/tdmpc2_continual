@@ -248,14 +248,17 @@ class TDMPC2UpdateMixin:
         self.optim.zero_grad(set_to_none=True)
         return grad_norm
 
-    def _policy_update_info(self, zs, task, pi_batch_size=None):
+    def _policy_update_info(self, zs, task, obs=None, pi_batch_size=None, current_task=None):
         zs_pi = zs.detach()
+        obs_pi = obs
         task_pi = task
         if pi_batch_size is not None:
             zs_pi = zs_pi[:, :pi_batch_size]
+            if obs_pi is not None:
+                obs_pi = obs_pi[:, :pi_batch_size]
             if task_pi is not None:
                 task_pi = task_pi[:pi_batch_size]
-        return self.update_pi(zs_pi, task_pi)
+        return self.update_pi(zs_pi, task_pi, obs=obs_pi, current_task=current_task)
 
     def _train_info(
         self,
@@ -381,7 +384,13 @@ class TDMPC2UpdateMixin:
 
             pi_info = None
             if update_policy:
-                pi_info = self._policy_update_info(zs, task, pi_batch_size=pi_batch_size)
+                pi_info = self._policy_update_info(
+                    zs,
+                    task,
+                    obs=obs,
+                    pi_batch_size=pi_batch_size,
+                    current_task=current_task,
+                )
                 self._restore_frozen_head_task_emb(head_task_emb_snapshot)
                 self.optim.zero_grad(set_to_none=True)
 
@@ -420,7 +429,14 @@ class TDMPC2UpdateMixin:
 
 
     def _virtual_update(
-        self, obs_z, action, reward, terminated, task=None, input_is_latent=None
+        self,
+        obs_z,
+        action,
+        reward,
+        terminated,
+        task=None,
+        current_task=None,
+        input_is_latent=None,
     ):
         if input_is_latent is None:
             input_is_latent = obs_z.shape[-1] == self.cfg.latent_dim
@@ -431,6 +447,7 @@ class TDMPC2UpdateMixin:
             terminated,
             task=task,
             input_is_latent=input_is_latent,
+            current_task=current_task,
             freeze_model=True,
             rollout_no_grad=True,
             value_only=True,
@@ -466,7 +483,7 @@ class TDMPC2UpdateMixin:
             batch.obs, batch.action, batch.reward, batch.terminated, **kwargs
         )
 
-    def virtual_update(self, buffer):
+    def virtual_update(self, buffer, current_task=None):
         """
         Update global policy/Q from the real global replay buffer.
 
@@ -485,6 +502,7 @@ class TDMPC2UpdateMixin:
             batch.action,
             batch.reward,
             batch.terminated,
+            current_task=current_task,
             **kwargs,
         )
 

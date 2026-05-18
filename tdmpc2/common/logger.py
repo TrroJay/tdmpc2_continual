@@ -29,6 +29,7 @@ CAT_TO_COLOR = {
     "cw_eval": "cyan",
     "glob_train": "magenta",
     "glob_eval": "cyan",
+    "glob_eval_policy_only": "cyan",
 }
 
 
@@ -165,6 +166,7 @@ class Logger:
         self._wandb.define_metric("dynamic_maintain/*", step_metric="step_1")
         self._wandb.define_metric("glob_train/*", step_metric="step_2")
         self._wandb.define_metric("glob_eval/*", step_metric="step_2")
+        self._wandb.define_metric("glob_eval_policy_only/*", step_metric="step_2")
         self._wandb.define_metric("step_1", hidden=True)
         self._wandb.define_metric("step_2", hidden=True)
 
@@ -650,7 +652,7 @@ class Logger:
         """
         Args:
                 d: dict of metrics to log
-                category: one of 'pretrain', 'train', 'eval', 'glob_train', 'glob_eval'
+                category: one of 'pretrain', 'train', 'eval', 'glob_train', 'glob_eval', 'glob_eval_policy_only'
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
@@ -664,7 +666,7 @@ class Logger:
                 _d["step_1"] = d[xkey]
             elif category == "pretrain":
                 _d["step_1"] = d["iteration"]
-            elif category in {"glob_train", "glob_eval"}:
+            elif category in {"glob_train", "glob_eval", "glob_eval_policy_only"}:
                 _d["step_2"] = d["step"]
             for k, v in d.items():
                 _d[category + "/" + k] = v  # category prefix
