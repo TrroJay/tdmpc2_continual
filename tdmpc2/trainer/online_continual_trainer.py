@@ -256,6 +256,53 @@ class OnlineContinualTrainer(
         )
         return td
 
+    def _single_seed_total_steps(self, task_idx=None):
+        schedule = str(getattr(self.cfg, "single_seed_schedule", "mixed")).strip().lower()
+        if schedule == "random_then_global":
+            random_steps = int(getattr(self.cfg, "single_seed_random_steps", self.cfg.seed_steps))
+            global_steps = int(getattr(self.cfg, "single_seed_global_steps", 0))
+            if random_steps < 0 or global_steps < 0:
+                raise ValueError(
+                    "single_seed_random_steps and single_seed_global_steps must be non-negative."
+                )
+            return random_steps + global_steps
+        return int(self.cfg.seed_steps)
+
+    def _act_with_global_seed_policy(self, obs, task_idx):
+        old_pi_mode = self.agent.model.pi_mode
+        self.agent.model.set_pi_mode("glob")
+        action = self.agent.act(
+            obs,
+            t0=len(self._tds) == 1,
+            eval_mode=False,
+            task=task_idx,
+            mode="online",
+        )
+        self.agent.model.set_pi_mode(old_pi_mode)
+        return action
+
+    def _single_seed_action(self, obs, task_idx):
+        schedule = str(getattr(self.cfg, "single_seed_schedule", "mixed")).strip().lower()
+        if schedule == "random_then_global":
+            random_steps = int(getattr(self.cfg, "single_seed_random_steps", self.cfg.seed_steps))
+            global_steps = int(getattr(self.cfg, "single_seed_global_steps", 0))
+            if self._curr_step < random_steps:
+                return self.env.rand_act()
+            if self._curr_step < random_steps + global_steps:
+                if getattr(self.cfg, "single_seed_use_global_policy", False) and task_idx > 0:
+                    return self._act_with_global_seed_policy(obs, task_idx)
+                return self.env.rand_act()
+            raise RuntimeError("_single_seed_action called after seed schedule finished.")
+
+        use_global_seed = (
+            getattr(self.cfg, "single_seed_use_global_policy", False)
+            and task_idx > 0
+            and np.random.rand() < getattr(self.cfg, "single_seed_global_ratio", 0.3)
+        )
+        if use_global_seed:
+            return self._act_with_global_seed_policy(obs, task_idx)
+        return self.env.rand_act()
+
     def _train_single(self, task, task_idx):
         """Train a TD-MPC2 agent."""
 
@@ -326,31 +373,14 @@ class OnlineContinualTrainer(
                 self._tds = [self.to_td(obs, task=task_idx)]
 
             # Collect experience
-            if self._curr_step > self.cfg.seed_steps:
+            seed_total = self._single_seed_total_steps(task_idx)
+            if self._curr_step >= seed_total:
                 # If configured, prefer external SAC policy for collection
                 action = self.agent.act(
                     obs, t0=len(self._tds) == 1, task=task_idx, mode="online"
                 )
             else:
-                use_global_seed = (
-                    getattr(self.cfg, "single_seed_use_global_policy", False)
-                    and task_idx > 0
-                    and np.random.rand()
-                    < getattr(self.cfg, "single_seed_global_ratio", 0.3)
-                )
-                if use_global_seed:
-                    old_pi_mode = self.agent.model.pi_mode
-                    self.agent.model.set_pi_mode("glob")
-                    action = self.agent.act(
-                        obs,
-                        t0=len(self._tds) == 1,
-                        eval_mode=False,
-                        task=task_idx,
-                        mode="online",
-                    )
-                    self.agent.model.set_pi_mode(old_pi_mode)
-                else:
-                    action = self.env.rand_act()
+                action = self._single_seed_action(obs, task_idx)
             obs, reward, done, info = self.env.step(action)
             # create and store step to TensorDict by episode
             self._tds.append(
@@ -359,11 +389,11 @@ class OnlineContinualTrainer(
 
             # Update agent
             if (
-                self._curr_step >= self.cfg.seed_steps
+                self._curr_step >= seed_total
                 and self._curr_step % getattr(self.cfg, "update_freq", 1) == 0
             ):
-                if self._curr_step == self.cfg.seed_steps:
-                    num_updates = self.cfg.seed_steps
+                if self._curr_step == seed_total:
+                    num_updates = seed_total
                     print("Pretraining agent on seed data...")
                 else:
                     num_updates = getattr(self.cfg, "update_steps", 1)

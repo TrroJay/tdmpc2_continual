@@ -4,6 +4,7 @@ import gc
 import torch
 
 from common.buffer import Buffer
+from common import math as td_math
 
 
 class ContinualReplayMixin:
@@ -40,11 +41,12 @@ class ContinualReplayMixin:
             "reservoir",
             "first_last",
             "return_value_stratified",
+            "world_model_score_topk",
         }:
             raise ValueError(
                 f"Unknown replay_transfer_strategy: {strategy}. "
                 "Supported values: first_n, reservoir, first_last, "
-                "return_value_stratified."
+                "return_value_stratified, world_model_score_topk."
             )
         return strategy, num_episodes
 
@@ -137,6 +139,127 @@ class ContinualReplayMixin:
             idx = self._random_pick_sorted(idx, num_select)
         return td_seq[idx]
 
+
+    def _rank_normalize(self, values):
+        """Convert a 1D tensor to percentile ranks in [0, 1]."""
+        values = values.flatten()
+        n = int(values.numel())
+        if n <= 1:
+            return torch.zeros_like(values, dtype=torch.float32)
+        if torch.isclose(values.min(), values.max()):
+            return torch.zeros_like(values, dtype=torch.float32)
+        order = torch.argsort(values, stable=True)
+        ranks = torch.empty(n, device=values.device, dtype=torch.float32)
+        ranks[order] = torch.linspace(0.0, 1.0, n, device=values.device)
+        return ranks
+
+    @torch.no_grad()
+    def _world_model_episode_metrics(self, td_seq):
+        """
+        Score candidate episodes with current world-model errors and Q uncertainty.
+        Returns CPU tensors with one scalar per episode.
+        """
+        if not hasattr(self, "agent") or not hasattr(self.agent, "model"):
+            raise RuntimeError(
+                "world_model_score_topk requires trainer.agent.model to be available."
+            )
+
+        model = self.agent.model
+        model.eval()
+        device = getattr(self.agent, "device", torch.device("cuda:0"))
+        total_episodes = int(td_seq.shape[0])
+        chunk_eps = int(getattr(self.cfg, "replay_wm_score_chunk_eps", 128))
+        if chunk_eps <= 0:
+            raise ValueError(f"replay_wm_score_chunk_eps must be positive, got {chunk_eps}.")
+
+        dyn_parts, rew_parts, q_parts = [], [], []
+        for start in range(0, total_episodes, chunk_eps):
+            end = min(start + chunk_eps, total_episodes)
+            obs = td_seq["obs"][start:end].to(device, non_blocking=True)
+            action = td_seq["action"][start:end].to(device, non_blocking=True)
+            reward = torch.nan_to_num(
+                td_seq["reward"][start:end].to(device, non_blocking=True), nan=0.0
+            )
+            task = td_seq["task"][start:end].to(device, non_blocking=True).long()
+
+            z = model.encode(obs, task)
+            z_curr = z[:, :-1]
+            z_next = z[:, 1:]
+            action_curr = action[:, 1:]
+            reward_curr = reward[:, 1:].reshape(-1, 1)
+
+            e_chunk, l_minus_1, latent_dim = z_curr.shape
+            z_curr_flat = z_curr.reshape(-1, latent_dim)
+            z_next_flat = z_next.reshape(-1, latent_dim)
+            action_flat = action_curr.reshape(-1, action_curr.shape[-1])
+            task_flat = task[:, :-1].reshape(-1)
+
+            z_pred = model.next(z_curr_flat, action_flat, task_flat)
+            dyn = torch.mean((z_pred - z_next_flat) ** 2, dim=-1).view(
+                e_chunk, l_minus_1
+            )
+
+            reward_pred = model.reward(z_curr_flat, action_flat, task_flat)
+            rew = td_math.soft_ce(reward_pred, reward_curr, self.cfg).view(
+                e_chunk, l_minus_1
+            )
+
+            q_logits = model.Q(z_curr_flat, action_flat, task_flat, return_type="all")
+            q_values = td_math.two_hot_inv(q_logits.flatten(0, 1), self.cfg).view(
+                self.cfg.num_q, -1
+            )
+            q_unc = q_values.var(dim=0, unbiased=False).view(e_chunk, l_minus_1)
+
+            dyn_parts.append(dyn.mean(dim=1).detach().cpu())
+            rew_parts.append(rew.mean(dim=1).detach().cpu())
+            q_parts.append(q_unc.mean(dim=1).detach().cpu())
+
+        return {
+            "dynamics_error": torch.cat(dyn_parts),
+            "reward_error": torch.cat(rew_parts),
+            "q_uncertainty": torch.cat(q_parts),
+        }
+
+    def _select_world_model_score_topk_episodes(self, td_seq, num_select):
+        """Select top-k episodes by ranked world-model score."""
+        total_episodes = int(td_seq.shape[0])
+        num_select = min(int(num_select), total_episodes)
+        if num_select <= 0:
+            return td_seq[:0]
+        if num_select == total_episodes:
+            return td_seq
+
+        weights = list(getattr(self.cfg, "replay_wm_score_weights", [0.4, 0.2, 0.4]))
+        if len(weights) != 3:
+            raise ValueError(
+                "replay_wm_score_weights must contain [dynamics, reward, q] weights. "
+                f"Got {weights}."
+            )
+        w_dyn, w_rew, w_q = [float(w) for w in weights]
+
+        metrics = self._world_model_episode_metrics(td_seq)
+        dyn_rank = self._rank_normalize(metrics["dynamics_error"])
+        rew_rank = self._rank_normalize(metrics["reward_error"])
+        q_rank = self._rank_normalize(metrics["q_uncertainty"])
+        score = w_dyn * dyn_rank + w_rew * rew_rank + w_q * q_rank
+
+        idx = torch.topk(score, k=num_select).indices.sort().values
+        returns = torch.nan_to_num(td_seq["reward"], nan=0.0).sum(dim=1).flatten().cpu()
+        selected_returns = returns[idx]
+        print(
+            "World-model top-k replay transfer: "
+            f"selected={num_select}/{total_episodes}, "
+            f"weights=({w_dyn:.3f},{w_rew:.3f},{w_q:.3f}), "
+            f"return_mean={selected_returns.mean().item():.3f}, "
+            f"score_mean={score[idx].mean().item():.3f}, "
+            f"dyn_mean={metrics['dynamics_error'][idx].mean().item():.6f}, "
+            f"rew_mean={metrics['reward_error'][idx].mean().item():.6f}, "
+            f"q_unc_mean={metrics['q_uncertainty'][idx].mean().item():.6f}."
+        )
+
+        index_device = td_seq.device if td_seq.device is not None else td_seq["obs"].device
+        return td_seq[idx.to(index_device)]
+
     def _select_task_transfer_episodes(self, td_seq):
         """
         Select candidate episodes from current task replay before writing to global replay.
@@ -170,6 +293,9 @@ class ContinualReplayMixin:
 
         if strategy == "return_value_stratified":
             return self._select_return_value_stratified_episodes(td_seq, num_select)
+
+        if strategy == "world_model_score_topk":
+            return self._select_world_model_score_topk_episodes(td_seq, num_select)
 
         if num_select == total_episodes:
             return td_seq
