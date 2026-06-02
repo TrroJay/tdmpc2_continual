@@ -92,8 +92,6 @@ class OnlineContinualTrainer(
         results = dict()
         all_rewards, all_successes = [], []
         seen_rewards, seen_successes = [], []
-        seen_task_names = set()
-
         for t_idx, task_name in enumerate(tasks):
             if len(tasks) == 1:
                 t_idx = self._curr_task_idx
@@ -132,17 +130,6 @@ class OnlineContinualTrainer(
             # Unique keys avoid collisions in CW20 where task names can repeat.
             results[f"episode_reward_t{t_idx}+{task_name}"] = task_reward
             results[f"episode_success_t{t_idx}+{task_name}"] = task_success
-
-            # Keep first-round task-name keys for W&B comparison with CW10.
-            # For repeated tasks in CW20 (second round), log under repeat/* keys.
-            is_repeat_round = task_name in self.tasks[:t_idx]
-            if task_name not in seen_task_names and not is_repeat_round:
-                results[f"episode_reward+{task_name}"] = task_reward
-                results[f"episode_success+{task_name}"] = task_success
-                seen_task_names.add(task_name)
-            else:
-                results[f"episode_reward+repeat/{t_idx}/{task_name}"] = task_reward
-                results[f"episode_success+repeat/{t_idx}/{task_name}"] = task_success
 
         avg_rewards = seen_rewards if avg_seen_only else all_rewards
         avg_successes = seen_successes if avg_seen_only else all_successes
