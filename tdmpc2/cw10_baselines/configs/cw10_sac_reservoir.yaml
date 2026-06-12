@@ -1,0 +1,14 @@
+method: reservoir
+task_suite: CW10
+steps_per_task: 1000000
+eval_episodes: 10
+eval_freq: 20000
+batch_size: 512
+buffer_type: reservoir
+reset_buffer_on_task_change: false
+replay_size: 10000000
+use_task_id: true
+save_agent: true
+wandb_group: cw10_official_baselines
+wandb_tags: ["cw10", "sac", "reservoir", "replay", "metaworld_v3"]
+

@@ -1,0 +1,13 @@
+method: single_oracle
+task_suite: CW10
+steps_per_task: 1000000
+eval_episodes: 10
+eval_freq: 20000
+buffer_type: fifo
+reset_buffer_on_task_change: true
+replay_size: 1000000
+use_task_id: true
+save_agent: true
+wandb_group: cw10_official_baselines
+wandb_tags: ["cw10", "sac", "single_oracle", "metaworld_v3"]
+
