@@ -122,7 +122,7 @@ buffer_size: 1 # fake
 # buffer settings
 use_glob_buffer: true
 glob_buffer_size: 500_000
-glob_steps: 50_000
+glob_steps: 5_000
 s_buffer_size: 220_000
 s_steps: 200_000
 
@@ -131,7 +131,7 @@ checkpoint: ???
 s_eval_freq: 5_000
 
 # global policy evaluation
-glob_eval_freq: 5_000
+glob_eval_freq: 500
 
 # single policy training
 use_dynamic_maintain: true

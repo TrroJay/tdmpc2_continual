@@ -211,6 +211,30 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         """
         torch.save({"model": self.model.state_dict()}, fp)
 
+    def save_training_state(self, fp, save_optimizer=True):
+        """
+        Save model weights and optimizer state for training-stage checkpoints.
+        """
+        checkpoint = {
+            "model": self.model.state_dict(),
+            "optim_mode": self.optim_mode,
+            "old_global_teacher": (
+                None
+                if self._old_global_teacher is None
+                else self._old_global_teacher.state_dict()
+            ),
+        }
+        if save_optimizer:
+            checkpoint.update(
+                {
+                    "optimizer": self.optim.state_dict(),
+                    "pi_optimizer": self.pi_optim.state_dict(),
+                    "glob_pi_optimizer": self.glob_pi_optim.state_dict(),
+                    "scaler": self.scaler.state_dict(),
+                }
+            )
+        torch.save(checkpoint, fp)
+
     def load(self, fp):
         """
         Load a saved state dict from filepath (or dictionary) into current agent.

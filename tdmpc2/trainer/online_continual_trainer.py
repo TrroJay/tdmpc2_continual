@@ -421,7 +421,8 @@ class OnlineContinualTrainer(
 
             # Save checkpoint periodically, Save only when training single policy
             if (
-                self._curr_step % self.cfg.save_checkpoint_steps == 0
+                not getattr(self.cfg, "save_single_stage_checkpoint", False)
+                and self._curr_step % self.cfg.save_checkpoint_steps == 0
                 and self._step_1 > 0
             ):
 
@@ -462,7 +463,7 @@ class OnlineContinualTrainer(
 
             # Evaluate agent periodically
 
-            if self._curr_step % self.cfg.glob_eval_freq == 0 or self._curr_step == 1:
+            if self._curr_step % self.cfg.glob_eval_freq == 0:
                 if getattr(self.cfg, "glob_eval_mpc_policy", True):
                     eval_metrics = self.eval(mode="glob")
                     eval_metrics.update(self.common_metrics(mode="glob_all"))
@@ -475,28 +476,10 @@ class OnlineContinualTrainer(
                     eval_metrics_policy.update(self.common_metrics(mode="glob_all"))
                     self.logger.log(eval_metrics_policy, "glob_eval_policy_only")
 
-            # Pretrain agent with global buffer
-            if self._curr_step == 0:
-                print("Pretraining agent on global buffer data...")
-                if self.cfg.seed_steps > 0:
-                    for _ in range(self.cfg.seed_steps):
-                        _train_metrics = self.agent.virtual_update(
-                            self.buffer_glob, current_task=curr_task_idx
-                        )
-                    train_metrics.update(_train_metrics)
-
-            if self._curr_step >= self.cfg.seed_steps:
-                if self._curr_step == self.cfg.seed_steps:
-                    num_updates = self.cfg.seed_steps
-                    print("Pretraining agent on seed data...")
-                else:
-                    num_updates = 1
-                if num_updates > 0:
-                    for _ in range(num_updates):
-                        _train_metrics = self.agent.virtual_update(
-                            self.buffer_glob, current_task=curr_task_idx
-                        )
-                    train_metrics.update(_train_metrics)
+            _train_metrics = self.agent.virtual_update(
+                self.buffer_glob, current_task=curr_task_idx
+            )
+            train_metrics.update(_train_metrics)
 
             self._step_2 += 1
             self._curr_step += 1
@@ -511,6 +494,74 @@ class OnlineContinualTrainer(
                 }
                 log_metrics.update(self.common_metrics(mode="glob_all"))
                 self.logger.log(log_metrics, "glob_train")
+
+    def _checkpoint_meta_value(self, value):
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return value
+        if torch.is_tensor(value):
+            if value.numel() == 1:
+                return value.item()
+            return value.detach().cpu().tolist()
+        if isinstance(value, (list, tuple)):
+            return [self._checkpoint_meta_value(v) for v in value]
+        if isinstance(value, dict):
+            return {str(k): self._checkpoint_meta_value(v) for k, v in value.items()}
+        if hasattr(value, "items"):
+            return {str(k): self._checkpoint_meta_value(v) for k, v in value.items()}
+        return str(value)
+
+    def _maybe_save_single_stage_checkpoint(self, task, task_idx):
+        if not getattr(self.cfg, "save_single_stage_checkpoint", False):
+            return
+
+        interval = int(getattr(self.cfg, "single_stage_checkpoint_interval", 2))
+        if interval <= 0:
+            raise ValueError("single_stage_checkpoint_interval must be positive.")
+        if (task_idx + 1) % interval != 0:
+            return
+
+        stage = f"task_{task_idx + 1:02d}"
+        meta = {
+            "phase": "after_single_before_global_merge",
+            "task_idx": int(task_idx),
+            "task_name": str(task),
+            "step_1": int(self._step_1),
+            "step_2": int(self._step_2),
+            "curr_step": int(self._curr_step),
+            "cl_total_steps": int(self._cl_total_steps),
+            "single_buffer_num_eps": int(self.buffer.num_eps)
+            if hasattr(self, "buffer")
+            else 0,
+            "global_buffer_num_eps": int(self.buffer_glob.num_eps)
+            if hasattr(self, "buffer_glob")
+            else 0,
+            "has_old_global_teacher": getattr(
+                self.agent, "_old_global_teacher", None
+            )
+            is not None,
+        }
+        cfg_keys = (
+            "replay_transfer_strategy",
+            "replay_transfer_num_episodes",
+            "replay_wm_score_weights",
+            "single_seed_schedule",
+            "single_seed_random_steps",
+            "single_seed_global_steps",
+            "global_policy_init",
+            "global_bc_enable",
+        )
+        for key in cfg_keys:
+            if hasattr(self.cfg, key):
+                meta[key] = self._checkpoint_meta_value(getattr(self.cfg, key))
+
+        self.logger.save_single_stage_checkpoint(
+            stage=stage,
+            agent=self.agent,
+            buffer=self.buffer if hasattr(self, "buffer") else None,
+            buffer_glob=self.buffer_glob if hasattr(self, "buffer_glob") else None,
+            meta=meta,
+            save_optimizer=bool(getattr(self.cfg, "save_optimizer", True)),
+        )
 
     def train_complete(self):
 
@@ -529,6 +580,7 @@ class OnlineContinualTrainer(
 
             self._curr_step = 0
             self._train_single(task, self._curr_task_idx)
+            self._maybe_save_single_stage_checkpoint(task, self._curr_task_idx)
 
             self._reset_networks("glob")  # change to glob mode
 

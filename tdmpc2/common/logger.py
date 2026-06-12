@@ -1,6 +1,7 @@
 import dataclasses
 import os
 import datetime
+import json
 import re
 
 import numpy as np
@@ -515,6 +516,99 @@ class Logger:
         self.save_buffer(buffer, buffer_glob, stage)
 
         print(colored(f"Checkpoint saved for stage {stage}", "blue", attrs=["bold"]))
+
+    def save_single_stage_checkpoint(
+        self,
+        stage,
+        agent=None,
+        buffer=None,
+        buffer_glob=None,
+        meta=None,
+        save_optimizer=True,
+    ):
+        """
+        Save a checkpoint after single-task training and before global-buffer merge.
+        """
+        if not (self._save_agent or self._save_buffer):
+            print(colored("Checkpoint saving is disabled in config.", "yellow"))
+            return
+
+        checkpoint_dir = make_dir(
+            self._log_dir / "checkpoints" / f"single_stage_{stage}"
+        )
+
+        if self._save_agent and agent is not None:
+            try:
+                agent_path = checkpoint_dir / f"agent_{stage}.pt"
+                if hasattr(agent, "save_training_state"):
+                    agent.save_training_state(
+                        agent_path, save_optimizer=save_optimizer
+                    )
+                else:
+                    agent.save(agent_path)
+                print(
+                    colored(
+                        f"Saved single-stage agent checkpoint to {agent_path}",
+                        "green",
+                    )
+                )
+            except Exception as e:
+                print(
+                    colored(
+                        f"Failed to save single-stage agent checkpoint: {e}",
+                        "red",
+                    )
+                )
+
+        if self._save_buffer and buffer is not None:
+            try:
+                buffer_path = checkpoint_dir / f"buffer_{stage}.pt"
+                buffer.save_buffer(buffer_path, stage)
+                print(
+                    colored(
+                        f"Saved single-stage buffer to {buffer_path}",
+                        "green",
+                    )
+                )
+            except Exception as e:
+                print(colored(f"Failed to save single-stage buffer: {e}", "red"))
+
+        if self._save_buffer and buffer_glob is not None:
+            try:
+                buffer_glob_path = checkpoint_dir / f"glob_buffer_before_{stage}.pt"
+                buffer_glob.save_buffer(buffer_glob_path, stage)
+                print(
+                    colored(
+                        f"Saved pre-merge global buffer to {buffer_glob_path}",
+                        "green",
+                    )
+                )
+            except Exception as e:
+                print(
+                    colored(
+                        f"Failed to save pre-merge global buffer: {e}",
+                        "red",
+                    )
+                )
+
+        try:
+            meta_path = checkpoint_dir / "meta.json"
+            meta = dict(meta or {})
+            meta["stage"] = stage
+            meta["save_optimizer"] = bool(save_optimizer)
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, indent=2, sort_keys=True)
+            print(colored(f"Saved single-stage metadata to {meta_path}", "green"))
+        except Exception as e:
+            print(colored(f"Failed to save single-stage metadata: {e}", "red"))
+
+        print(
+            colored(
+                f"Single-stage checkpoint saved for {stage}",
+                "blue",
+                attrs=["bold"],
+            )
+        )
 
     def _format(self, key, value, ty):
         if ty == "int":

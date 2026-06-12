@@ -84,6 +84,9 @@ save_video: false
 save_agent: true
 save_buffer: true
 save_checkpoint_steps: 1_000_000
+save_single_stage_checkpoint: true
+single_stage_checkpoint_interval: 2
+save_optimizer: true
 resume: false
 seed: 1
 
@@ -150,7 +153,7 @@ replay_append_if_space: true
 global_policy_init: carry_over # carry_over | reset
 
 # global policy MaxQ-only training
-global_bc_enable: false
+global_bc_enable: true
 global_bc_current_coef: 0.05
 global_bc_old_coef: 0.05
 
