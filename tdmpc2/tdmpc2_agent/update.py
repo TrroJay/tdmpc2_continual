@@ -215,6 +215,10 @@ class TDMPC2UpdateMixin:
                 else 0.0
             )
 
+        if not self.cfg.episodic:
+            termination_pred = qs.new_zeros(())
+            termination_loss = qs.new_zeros(())
+
         value_loss = self._weighted_value_loss(
             qs, td_targets, normalize=normalize_value_loss
         )
@@ -235,6 +239,74 @@ class TDMPC2UpdateMixin:
             + self.cfg.termination_coef * losses["termination_loss"]
             + self.cfg.value_coef * losses["value_loss"]
         )
+
+    def _loss_forward(
+        self,
+        obs,
+        action,
+        reward,
+        terminated,
+        task=None,
+        input_is_latent=False,
+        rollout_no_grad=False,
+        value_only=False,
+        normalize_reward_loss=False,
+        normalize_value_loss=True,
+    ):
+        next_z, td_targets = self._prepare_td_targets(
+            obs, reward, terminated, task, input_is_latent=input_is_latent
+        )
+        if rollout_no_grad:
+            with torch.no_grad():
+                zs, consistency_loss = self._rollout_latents(
+                    obs,
+                    action,
+                    next_z,
+                    task,
+                    input_is_latent=input_is_latent,
+                )
+        else:
+            zs, consistency_loss = self._rollout_latents(
+                obs,
+                action,
+                next_z,
+                task,
+                input_is_latent=input_is_latent,
+            )
+        losses = self._compute_prediction_losses(
+            zs,
+            action,
+            reward,
+            terminated,
+            td_targets,
+            task,
+            consistency_loss,
+            monitor_model_losses=value_only,
+            normalize_reward_loss=normalize_reward_loss,
+            normalize_value_loss=normalize_value_loss,
+        )
+        total_loss = self._total_prediction_loss(losses, value_only=value_only)
+        return (
+            total_loss,
+            losses["consistency_loss"],
+            losses["reward_loss"],
+            losses["value_loss"],
+            losses["termination_loss"],
+            losses["termination_pred"],
+            zs,
+        )
+
+    def _get_loss_forward(self):
+        compiled = getattr(self, "_compiled_loss_forward", None)
+        if compiled is None:
+            compiled = torch.compile(
+                self._loss_forward,
+                mode="reduce-overhead",
+                fullgraph=False,
+                dynamic=False,
+            )
+            self._compiled_loss_forward = compiled
+        return compiled
 
     def _apply_model_update(self, total_loss, current_task=None):
         self.scaler.scale(total_loss).backward()
@@ -340,44 +412,60 @@ class TDMPC2UpdateMixin:
     ):
         head_task_emb_snapshot = self._snapshot_frozen_head_task_emb(current_task)
         self.optim.zero_grad(set_to_none=True)
-        next_z, td_targets = self._prepare_td_targets(
-            obs, reward, terminated, task, input_is_latent=input_is_latent
-        )
 
         self.model.train()
         frozen_modules = self._frozen_virtual_modules() if freeze_model else []
         with self._temporarily_freeze(frozen_modules):
             with autocast(device_type=self.device.type):
-                if rollout_no_grad:
-                    with torch.no_grad():
-                        zs, consistency_loss = self._rollout_latents(
-                            obs,
-                            action,
-                            next_z,
-                            task,
-                            input_is_latent=input_is_latent,
-                        )
-                else:
-                    zs, consistency_loss = self._rollout_latents(
-                        obs,
-                        action,
-                        next_z,
-                        task,
-                        input_is_latent=input_is_latent,
-                    )
-                losses = self._compute_prediction_losses(
-                    zs,
+                use_virtual_loss = (
+                    freeze_model
+                    and rollout_no_grad
+                    and value_only
+                    and not normalize_reward_loss
+                    and not normalize_value_loss
+                )
+                use_update_loss = (
+                    not freeze_model
+                    and not rollout_no_grad
+                    and not value_only
+                    and not normalize_reward_loss
+                    and normalize_value_loss
+                )
+                compile_loss = bool(
+                    getattr(self.cfg, "compile", False)
+                    and (use_virtual_loss or use_update_loss)
+                )
+                loss_forward = (
+                    self._get_loss_forward() if compile_loss else self._loss_forward
+                )
+                loss_tuple = loss_forward(
+                    obs,
                     action,
                     reward,
                     terminated,
-                    td_targets,
-                    task,
-                    consistency_loss,
-                    monitor_model_losses=value_only,
+                    task=task,
+                    input_is_latent=input_is_latent,
+                    rollout_no_grad=rollout_no_grad,
+                    value_only=value_only,
                     normalize_reward_loss=normalize_reward_loss,
                     normalize_value_loss=normalize_value_loss,
                 )
-                total_loss = self._total_prediction_loss(losses, value_only=value_only)
+                (
+                    total_loss,
+                    consistency_loss,
+                    reward_loss,
+                    value_loss,
+                    termination_loss,
+                    termination_pred,
+                    zs,
+                ) = loss_tuple
+                losses = {
+                    "consistency_loss": consistency_loss,
+                    "reward_loss": reward_loss,
+                    "value_loss": value_loss,
+                    "termination_loss": termination_loss,
+                    "termination_pred": termination_pred,
+                }
 
             grad_norm = self._apply_model_update(total_loss, current_task=current_task)
             self._restore_frozen_head_task_emb(head_task_emb_snapshot)
@@ -437,9 +525,27 @@ class TDMPC2UpdateMixin:
         task=None,
         current_task=None,
         input_is_latent=None,
+        global_update_mode="value_policy_only",
     ):
         if input_is_latent is None:
             input_is_latent = obs_z.shape[-1] == self.cfg.latent_dim
+
+        if global_update_mode not in {"value_policy_only", "full_model_policy"}:
+            raise ValueError(f"Unknown global_update_mode: {global_update_mode}")
+
+        if global_update_mode == "full_model_policy":
+            return self._run_tdmpc_update(
+                obs_z,
+                action,
+                reward,
+                terminated,
+                task=task,
+                input_is_latent=input_is_latent,
+                current_task=current_task,
+                include_termination_stats=False,
+                normalize_value_loss=True,
+            )
+
         return self._run_tdmpc_update(
             obs_z,
             action,
@@ -454,6 +560,49 @@ class TDMPC2UpdateMixin:
             include_grad_norm=False,
             include_termination_stats=False,
             normalize_value_loss=False,
+        )
+
+    def virtual_update_mixed(
+        self,
+        buffer_current,
+        buffer_global=None,
+        current_ratio=0.5,
+        current_task=None,
+        global_update_mode="value_policy_only",
+    ):
+        batch_size = int(self.cfg.batch_size)
+        use_global = (
+            buffer_global is not None
+            and getattr(buffer_global, "num_eps", 0) > 0
+            and current_ratio < 1.0
+        )
+        if not use_global:
+            batch = self._sample_batch(buffer_current)
+        else:
+            n_current = max(0, min(batch_size, int(batch_size * current_ratio)))
+            n_global = batch_size - n_current
+            parts = []
+            if n_current > 0:
+                parts.append(
+                    self._slice_batch(self._sample_batch(buffer_current), n_current)
+                )
+            if n_global > 0:
+                parts.append(
+                    self._slice_batch(self._sample_batch(buffer_global), n_global)
+                )
+            batch = self._concat_batches(parts)
+
+        kwargs = {}
+        if batch.task is not None:
+            kwargs["task"] = batch.task
+        return self._virtual_update(
+            batch.obs,
+            batch.action,
+            batch.reward,
+            batch.terminated,
+            current_task=current_task,
+            global_update_mode=global_update_mode,
+            **kwargs,
         )
 
     def update(self, buffer, buffer_glob=None, mode="basic", current_task=None):
@@ -483,7 +632,12 @@ class TDMPC2UpdateMixin:
             batch.obs, batch.action, batch.reward, batch.terminated, **kwargs
         )
 
-    def virtual_update(self, buffer, current_task=None):
+    def virtual_update(
+        self,
+        buffer,
+        current_task=None,
+        global_update_mode="value_policy_only",
+    ):
         """
         Update global policy/Q from the real global replay buffer.
 
@@ -503,6 +657,7 @@ class TDMPC2UpdateMixin:
             batch.reward,
             batch.terminated,
             current_task=current_task,
+            global_update_mode=global_update_mode,
             **kwargs,
         )
 

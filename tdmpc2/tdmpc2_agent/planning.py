@@ -9,12 +9,7 @@ class TDMPC2PlanningMixin:
         _plan_val = getattr(self, "_plan_val", None)
         if _plan_val is not None:
             return _plan_val
-        if self.cfg.compile:
-            plan = torch.compile(self._plan, mode="default")
-            plan = self.plan
-        else:
-            plan = self._plan
-        self._plan_val = plan
+        self._plan_val = self._plan
         return self._plan_val
 
     @torch.no_grad()

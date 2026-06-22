@@ -444,12 +444,16 @@ class OnlineContinualTrainer(
             self._curr_step += 1
             self._cl_total_steps += 1
 
-    def _train_global(self, curr_task_idx):
+    def _train_global(self, curr_task_idx, buffer_current=None, buffer_global=None):
 
         train_metrics = {}
         glob_train_keys = (
+            "consistency_loss",
+            "reward_loss",
             "value_loss",
+            "termination_loss",
             "total_loss",
+            "grad_norm",
             "pi_loss",
             "pi_maxq_loss",
             "pi_bc_current_weighted",
@@ -476,9 +480,25 @@ class OnlineContinualTrainer(
                     eval_metrics_policy.update(self.common_metrics(mode="glob_all"))
                     self.logger.log(eval_metrics_policy, "glob_eval_policy_only")
 
-            _train_metrics = self.agent.virtual_update(
-                self.buffer_glob, current_task=curr_task_idx
-            )
+            global_update_mode = str(
+                getattr(self.cfg, "global_update_mode", "value_policy_only")
+            ).strip().lower()
+            if buffer_current is not None:
+                _train_metrics = self.agent.virtual_update_mixed(
+                    buffer_current,
+                    buffer_global=buffer_global,
+                    current_ratio=float(
+                        getattr(self.cfg, "global_train_current_ratio", 0.5)
+                    ),
+                    current_task=curr_task_idx,
+                    global_update_mode=global_update_mode,
+                )
+            else:
+                _train_metrics = self.agent.virtual_update(
+                    self.buffer_glob,
+                    current_task=curr_task_idx,
+                    global_update_mode=global_update_mode,
+                )
             train_metrics.update(_train_metrics)
 
             self._step_2 += 1
@@ -549,6 +569,9 @@ class OnlineContinualTrainer(
             "single_seed_global_steps",
             "global_policy_init",
             "global_bc_enable",
+            "global_train_replay_mode",
+            "global_train_current_ratio",
+            "global_update_mode",
         )
         for key in cfg_keys:
             if hasattr(self.cfg, key):
@@ -584,10 +607,24 @@ class OnlineContinualTrainer(
 
             self._reset_networks("glob")  # change to glob mode
 
-            self._reset_buffer(self._curr_task_idx)
+            global_train_replay_mode = str(
+                getattr(self.cfg, "global_train_replay_mode", "global_after_transfer")
+            ).strip().lower()
+            if global_train_replay_mode == "mixed_before_transfer":
+                self._curr_step = 0
+                self._train_global(
+                    self._curr_task_idx,
+                    buffer_current=self.buffer,
+                    buffer_global=(
+                        self.buffer_glob if hasattr(self, "buffer_glob") else None
+                    ),
+                )
+                self._reset_buffer(self._curr_task_idx)
+            else:
+                self._reset_buffer(self._curr_task_idx)
 
-            self._curr_step = 0
-            self._train_global(self._curr_task_idx)
+                self._curr_step = 0
+                self._train_global(self._curr_task_idx)
 
             if getattr(self.cfg, "global_bc_enable", False):
                 self.agent.clear_old_global_teacher()

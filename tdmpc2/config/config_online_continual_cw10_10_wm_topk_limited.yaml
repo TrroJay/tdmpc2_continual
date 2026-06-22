@@ -7,7 +7,7 @@ obs: state
 episodic: false
 
 # training
-batch_size: 256
+batch_size: 512
 reward_coef: 0.1
 value_coef: 0.1
 termination_coef: 1
@@ -79,7 +79,7 @@ enable_wandb: true
 save_csv: true
 
 # misc
-compile: false
+compile: true
 save_video: false
 save_agent: true
 save_buffer: true

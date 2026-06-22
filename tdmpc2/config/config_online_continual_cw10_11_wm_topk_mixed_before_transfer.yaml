@@ -1,0 +1,177 @@
+defaults:
+  - override hydra/launcher: submitit_local
+
+# environment
+task: CW10
+obs: state
+episodic: false
+
+# training
+batch_size: 512
+reward_coef: 0.1
+value_coef: 0.1
+termination_coef: 1
+consistency_coef: 20
+rho: 0.5
+lr: 3e-4
+enc_lr_scale: 0.3
+grad_clip_norm: 20
+tau: 0.01
+discount_denom: 5
+discount_min: 0.95
+discount_max: 0.995
+data_dir: ???
+
+# planning
+mpc: true
+iterations: 6
+num_samples: 512
+num_elites: 64
+num_pi_trajs: 24
+horizon: 3
+min_std: 0.05
+max_std: 2
+temperature: 0.5
+
+# actor
+log_std_min: -10
+log_std_max: 2
+entropy_coef: 1e-4
+
+# critic
+num_bins: 101
+vmin: -10
+vmax: +10
+
+# architecture
+model_size: ???
+num_enc_layers: 2
+enc_dim: 256
+num_channels: 32
+mlp_dim: 512
+latent_dim: 512
+task_dim: 96
+use_task_embedding: true
+# task embedding modes:
+#   legacy_shared: old behavior (single task embedding used by Encoder/Dynamics/Pi/Reward/Q)
+#   split_model_head: Encoder/Dynamics use task_model_dim, Pi/Reward/Q use task_head_dim
+#   split_dyn_head_noenc: Encoder no task, Dynamics use task_model_dim, Pi/Reward/Q use task_head_dim
+task_emb_mode: split_model_head # none | legacy_shared | split_model_head | split_dyn_head_noenc
+task_model_dim: 96
+task_head_dim: 96
+# task embedding update control
+# all: current behavior
+# model_all_head_current: _task_emb_model fully trainable; _task_emb_head only current task row trainable
+task_emb_update_mode: all
+# Example presets:
+# split_model_head (32/64): use_task_embedding=true, task_emb_mode=split_model_head, task_model_dim=32, task_head_dim=64
+# split_model_head (64/32): use_task_embedding=true, task_emb_mode=split_model_head, task_model_dim=64, task_head_dim=32
+# split_dyn_head_noenc:     use_task_embedding=true, task_emb_mode=split_dyn_head_noenc, task_model_dim=32, task_head_dim=64
+num_q: 5
+dropout: 0.01
+simnorm_dim: 8
+
+# logging
+wandb_project: tdmpc2-continual
+wandb_entity: trrojay-nju
+wandb_silent: false
+enable_wandb: true
+save_csv: true
+
+# misc
+compile: true
+save_video: false
+save_agent: true
+save_buffer: true
+save_checkpoint_steps: 1_000_000
+save_single_stage_checkpoint: true
+single_stage_checkpoint_interval: 2
+save_optimizer: true
+resume: false
+seed: 1
+
+# convenience
+work_dir: ???
+task_title: ???
+multitask: ???
+tasks: ???
+obs_shape: ???
+action_dim: ???
+episode_length: ???
+obs_shapes: ???
+action_dims: ???
+episode_lengths: ???
+seed_steps: ???
+bin_size: ???
+
+# ---------------------------------------------------
+# CONTINUAL LEARNING SETTING STARTS HERE
+# ---------------------------------------------------
+
+# continual learning
+continual_learning: true
+# options: complete | reset_per_task | single_no_global | single_no_global_pi_replay
+continual_learning_exp: complete
+exp_name: CW10_11_wm_topk_mixed_before_transfer
+# CW10_11_wm_topk_mixed_before_transfer
+
+# general settings
+eval_episodes: 20
+update_freq: 1
+update_steps: 2
+
+steps: 1_000_000 # fake
+buffer_size: 1 # fake
+
+# buffer settings
+use_glob_buffer: true
+glob_buffer_size: 220_000
+glob_steps: 50_000
+global_train_replay_mode: mixed_before_transfer # global_after_transfer | mixed_before_transfer
+global_train_current_ratio: 0.5
+s_buffer_size: 220_000
+s_steps: 200_000
+
+# single evaluation
+checkpoint: ???
+s_eval_freq: 5_000
+
+# global policy evaluation
+glob_eval_freq: 5_000
+
+# single policy training
+use_dynamic_maintain: true
+dynamic_maintain_full_update: true
+
+# replay transfer (task buffer -> global buffer)
+replay_transfer_num_episodes: 500
+replay_transfer_strategy: world_model_score_topk # first_n | reservoir | first_last | return_value_stratified | world_model_score_topk
+replay_wm_score_weights: [0.3, 0.3, 0.4] # dynamics, reward, q_uncertainty
+replay_wm_score_chunk_eps: 128
+replay_balance_when_full: true
+replay_eviction_strategy: random_within_task
+replay_append_if_space: true
+
+# global policy initialization
+global_policy_init: carry_over # carry_over | reset
+
+# global policy MaxQ-only training
+global_bc_enable: true
+global_bc_current_coef: 0.05
+global_bc_old_coef: 0.05
+
+# global train logging
+glob_log_freq: 100
+
+# global eval modes
+glob_eval_mpc_policy: true
+glob_eval_policy_only: true
+
+# single-stage seed collection with previous global policy
+# task0 uses 2000 random seed steps; later tasks use 1000 random + 1000 global-policy seed steps.
+single_seed_use_global_policy: true
+single_seed_schedule: random_then_global # mixed | random_then_global
+single_seed_random_steps: 1000
+single_seed_global_steps: 1000
+
+num_samplers: 4
