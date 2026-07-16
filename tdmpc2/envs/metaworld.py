@@ -24,10 +24,13 @@ class MetaWorldWrapper(gym.Wrapper):
 
     def step(self, action):
         reward = 0
+        step_success = 0.0
         for _ in range(2):
             obs, r, terminated, truncated, info = self.env.step(action.copy())
             reward += r
+            step_success = max(step_success, float(info.get("success", 0.0)))
         obs = obs.astype(np.float32)
+        info["success"] = step_success
         return obs, reward, False, info
 
     @property

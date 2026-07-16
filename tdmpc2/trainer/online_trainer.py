@@ -47,7 +47,7 @@ class OnlineTrainer(Trainer):
         """Evaluate a TD-MPC2 agent."""
         ep_rewards, ep_successes, ep_lengths = [], [], []
         for i in range(self.cfg.eval_episodes):
-            obs, done, ep_reward, t = self.env.reset(), False, 0, 0
+            obs, done, ep_reward, ep_success, t = self.env.reset(), False, 0, 0.0, 0
             if self.cfg.save_video:
                 self.logger.video.init(self.env, enabled=(i == 0))
             while not done:
@@ -55,11 +55,12 @@ class OnlineTrainer(Trainer):
                 action = self.agent.act(obs, t0=t == 0, eval_mode=True)
                 obs, reward, done, info = self.env.step(action)
                 ep_reward += reward
+                ep_success = max(ep_success, float(info.get("success", 0.0)))
                 t += 1
                 if self.cfg.save_video:
                     self.logger.video.record(self.env)
             ep_rewards.append(ep_reward)
-            ep_successes.append(info["success"])
+            ep_successes.append(ep_success)
             ep_lengths.append(t)
             if self.cfg.save_video:
                 self.logger.video.save(self._step)
@@ -116,7 +117,7 @@ class OnlineTrainer(Trainer):
                         episode_reward=torch.tensor(
                             [td["reward"] for td in self._tds[1:]]
                         ).sum(),
-                        episode_success=info["success"],
+                        episode_success=self._ep_success,
                         episode_length=len(self._tds),
                         episode_terminated=info["terminated"],
                     )
@@ -127,6 +128,7 @@ class OnlineTrainer(Trainer):
 
                 obs = self.env.reset() # add a state with only obs
                 self._tds = [self.to_td(obs)]
+                self._ep_success = 0.0
 
             # Collect experience
             if self._step > self.cfg.seed_steps:
@@ -136,6 +138,7 @@ class OnlineTrainer(Trainer):
                 # random collection during seeding
                 action = self.env.rand_act()
             obs, reward, done, info = self.env.step(action)
+            self._ep_success = max(self._ep_success, float(info.get("success", 0.0)))
             # create and store step to TensorDict by episode
             self._tds.append(self.to_td(obs, action, reward, info["terminated"]))
 

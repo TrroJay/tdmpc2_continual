@@ -77,15 +77,16 @@ class OnlineSingleContinualTrainer(Trainer):
         for t_idx in task_range:
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
-                obs, done, ep_reward, t = self.env.reset(t_idx), False, 0, 0
+                obs, done, ep_reward, ep_success, t = self.env.reset(t_idx), False, 0, 0.0, 0
                 while not done:
                     torch.compiler.cudagraph_mark_step_begin()
                     action = self.agent.act(obs, t0=t == 0, eval_mode=True, task=t_idx)
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
+                    ep_success = max(ep_success, float(info.get("success", 0.0)))
                     t += 1
                 ep_rewards.append(ep_reward)
-                ep_successes.append(info.get("success", 0))
+                ep_successes.append(ep_success)
             results.update(
                 {
                     f"episode_reward+{self.cfg.tasks[t_idx]}": np.nanmean(ep_rewards),
@@ -521,7 +522,7 @@ class OnlineSingleContinualTrainer(Trainer):
                         episode_reward=torch.tensor(
                             [td["reward"] for td in self._tds[1:]]
                         ).sum(),
-                        episode_success=info["success"],
+                        episode_success=self._ep_success,
                         episode_length=len(self._tds),
                         episode_terminated=info["terminated"],
                     )
@@ -536,6 +537,7 @@ class OnlineSingleContinualTrainer(Trainer):
 
                 obs = self.env.reset(current_task_idx)
                 self._tds = [self.to_td(obs, task=current_task_idx)]
+                self._ep_success = 0.0
 
             # Collect experience
             if self._step > self.cfg.seed_steps:
@@ -547,6 +549,7 @@ class OnlineSingleContinualTrainer(Trainer):
                 # random collection during seeding
                 action = self.env.rand_act()
             obs, reward, done, info = self.env.step(action)
+            self._ep_success = max(self._ep_success, float(info.get("success", 0.0)))
             # create and store step to TensorDict by episode
             self._tds.append(
                 self.to_td(

@@ -50,15 +50,16 @@ class OfflineContinualTrainerWithAgent(Trainer):
         for t_idx in task_range:
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
-                obs, done, ep_reward, t = self.env.reset(t_idx), False, 0, 0
+                obs, done, ep_reward, ep_success, t = self.env.reset(t_idx), False, 0, 0.0, 0
                 while not done:
                     torch.compiler.cudagraph_mark_step_begin()
                     action = self.agent.act(obs, t0=t == 0, eval_mode=True, task=t_idx)
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
+                    ep_success = max(ep_success, float(info.get("success", 0.0)))
                     t += 1
                 ep_rewards.append(ep_reward)
-                ep_successes.append(info.get("success", 0))
+                ep_successes.append(ep_success)
             results.update(
                 {
                     f"episode_reward+{self.cfg.tasks[t_idx]}": np.nanmean(ep_rewards),

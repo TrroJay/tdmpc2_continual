@@ -235,6 +235,39 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
             )
         torch.save(checkpoint, fp)
 
+
+    def load_training_state(self, fp, load_optimizer=True):
+        """
+        Load model weights and optimizer state saved by save_training_state.
+        """
+        checkpoint = torch.load(fp, map_location=self.device, weights_only=False)
+        state_dict = checkpoint["model"] if "model" in checkpoint else checkpoint
+        state_dict = api_model_conversion(self.model.state_dict(), state_dict)
+        self.model.load_state_dict(state_dict)
+
+        self.optim_mode = checkpoint.get("optim_mode", self.optim_mode)
+        old_global_teacher = checkpoint.get("old_global_teacher", None)
+        if old_global_teacher is None:
+            self._old_global_teacher = None
+        else:
+            self._old_global_teacher = deepcopy(self.model).eval()
+            teacher_state = api_model_conversion(
+                self._old_global_teacher.state_dict(), old_global_teacher
+            )
+            self._old_global_teacher.load_state_dict(teacher_state)
+            for param in self._old_global_teacher.parameters():
+                param.requires_grad_(False)
+
+        if load_optimizer:
+            if "optimizer" in checkpoint:
+                self.optim.load_state_dict(checkpoint["optimizer"])
+            if "pi_optimizer" in checkpoint:
+                self.pi_optim.load_state_dict(checkpoint["pi_optimizer"])
+            if "glob_pi_optimizer" in checkpoint:
+                self.glob_pi_optim.load_state_dict(checkpoint["glob_pi_optimizer"])
+            if "scaler" in checkpoint:
+                self.scaler.load_state_dict(checkpoint["scaler"])
+
     def load(self, fp):
         """
         Load a saved state dict from filepath (or dictionary) into current agent.

@@ -1,9 +1,14 @@
+import json
 import os
+from copy import deepcopy
+from pathlib import Path
 from time import time
 
 import numpy as np
 import torch
 from tensordict.tensordict import TensorDict
+
+from common.buffer import Buffer, process_buffer_file
 
 from trainer.continual_trainer import (
     ContinualBufferLoadingMixin,
@@ -54,6 +59,14 @@ class OnlineContinualTrainer(
 
         self._init_buffer()
 
+    def _is_single_policy_global_replay(self):
+        exp = getattr(
+            self,
+            "curr_exp",
+            getattr(self.cfg, "continual_learning_exp", "complete"),
+        )
+        return exp in {"single_policy_global_replay", "one_policy_global_replay"}
+
     def common_metrics(self, mode="curr"):
         """Return a dictionary of current metrics."""
         elapsed_time = time() - self._start_time
@@ -97,10 +110,11 @@ class OnlineContinualTrainer(
                 t_idx = self._curr_task_idx
             ep_rewards, ep_successes = [], []
             for _ in range(self.cfg.eval_episodes):
-                obs, done, ep_reward, t = (
+                obs, done, ep_reward, ep_success, t = (
                     self.env.reset(t_idx),
                     False,
                     0,
+                    0.0,
                     0,
                 )
                 while not done:
@@ -115,9 +129,10 @@ class OnlineContinualTrainer(
                     )
                     obs, reward, done, info = self.env.step(action)
                     ep_reward += reward
+                    ep_success = max(ep_success, float(info.get("success", 0.0)))
                     t += 1
                 ep_rewards.append(ep_reward)
-                ep_successes.append(info.get("success", 0))
+                ep_successes.append(ep_success)
 
             task_reward = np.nanmean(ep_rewards)
             task_success = np.nanmean(ep_successes)
@@ -277,6 +292,14 @@ class OnlineContinualTrainer(
                 return self.env.rand_act()
             if self._curr_step < random_steps + global_steps:
                 if getattr(self.cfg, "single_seed_use_global_policy", False) and task_idx > 0:
+                    if self._is_single_policy_global_replay():
+                        return self.agent.act(
+                            obs,
+                            t0=len(self._tds) == 1,
+                            eval_mode=False,
+                            task=task_idx,
+                            mode="online",
+                        )
                     return self._act_with_global_seed_policy(obs, task_idx)
                 return self.env.rand_act()
             raise RuntimeError("_single_seed_action called after seed schedule finished.")
@@ -332,7 +355,7 @@ class OnlineContinualTrainer(
                             f"episode_reward+{task}": torch.tensor(
                                 [td["reward"] for td in self._tds[1:]]
                             ).sum(),
-                            f"episode_success+{task}": info["success"],
+                            f"episode_success+{task}": self._ep_success,
                         }
                     )
 
@@ -343,7 +366,7 @@ class OnlineContinualTrainer(
                             f"episode_reward": torch.tensor(
                                 [td["reward"] for td in self._tds[1:]]
                             ).sum(),
-                            f"episode_success": info["success"],
+                            f"episode_success": self._ep_success,
                             f"episode_length": len(self._tds),
                             f"episode_terminated": info["terminated"],
                         }
@@ -358,6 +381,7 @@ class OnlineContinualTrainer(
 
                 obs = self.env.reset(task_idx)
                 self._tds = [self.to_td(obs, task=task_idx)]
+                self._ep_success = 0.0
 
             # Collect experience
             seed_total = self._single_seed_total_steps(task_idx)
@@ -369,6 +393,7 @@ class OnlineContinualTrainer(
             else:
                 action = self._single_seed_action(obs, task_idx)
             obs, reward, done, info = self.env.step(action)
+            self._ep_success = max(self._ep_success, float(info.get("success", 0.0)))
             # create and store step to TensorDict by episode
             self._tds.append(
                 self.to_td(obs, action, reward, info["terminated"], task=task_idx)
@@ -732,6 +757,155 @@ class OnlineContinualTrainer(
             self.cfg.use_dynamic_maintain = prev_use_dynamic_maintain
             self._single_pi_replay_with_glob = prev_single_pi_replay
 
+
+    def _resume_single_stage_checkpoint_path(self):
+        ckpt = getattr(self.cfg, "resume_single_stage_checkpoint", None)
+        if ckpt in {None, "", "???"}:
+            return None
+        return Path(str(ckpt)).expanduser()
+
+    def _load_buffer_checkpoint(self, fp, task_index=None):
+        td, _ = process_buffer_file(
+            fp,
+            task_index=task_index,
+            target_len=self.cfg.episode_length + 1,
+        )
+        return td
+
+    def _load_single_stage_checkpoint(self):
+        checkpoint_dir = self._resume_single_stage_checkpoint_path()
+        if checkpoint_dir is None:
+            return False
+        if not checkpoint_dir.exists():
+            raise FileNotFoundError(f"Resume checkpoint dir not found: {checkpoint_dir}")
+
+        meta_path = checkpoint_dir / "meta.json"
+        if not meta_path.exists():
+            raise FileNotFoundError(f"Resume checkpoint meta not found: {meta_path}")
+        with meta_path.open("r") as f:
+            meta = json.load(f)
+
+        stage = str(meta.get("stage", checkpoint_dir.name.replace("single_stage_", "")))
+        task_idx = int(meta["task_idx"])
+        if meta.get("phase") != "after_single_before_global_merge":
+            raise ValueError(
+                "single_policy_global_replay resume only supports checkpoints saved "
+                "after single-task training and before global-buffer merge."
+            )
+
+        agent_path = checkpoint_dir / f"agent_{stage}.pt"
+        buffer_path = checkpoint_dir / f"buffer_{stage}.pt"
+        glob_buffer_path = checkpoint_dir / f"glob_buffer_before_{stage}.pt"
+        for fp in (agent_path, buffer_path, glob_buffer_path):
+            if not fp.exists():
+                raise FileNotFoundError(f"Resume checkpoint file not found: {fp}")
+
+        print(f"Resuming from single-stage checkpoint: {checkpoint_dir}")
+        if hasattr(self.agent, "load_training_state"):
+            self.agent.load_training_state(
+                agent_path,
+                load_optimizer=bool(getattr(self.cfg, "resume_load_optimizer", True)),
+            )
+        else:
+            self.agent.load(agent_path)
+
+        _cfg_single = deepcopy(self.cfg)
+        _cfg_single.buffer_size = self.cfg.s_buffer_size
+        self.buffer = Buffer(_cfg_single)
+        self.buffer.load(self._load_buffer_checkpoint(buffer_path, task_index=task_idx))
+
+        _cfg_glob = deepcopy(self.cfg)
+        _cfg_glob.buffer_size = self.cfg.glob_buffer_size
+        self.buffer_glob = Buffer(_cfg_glob)
+        self.buffer_glob.load(self._load_buffer_checkpoint(glob_buffer_path, task_index=None))
+
+        self._curr_task_idx = task_idx
+        self._step_1 = int(meta.get("step_1", self._step_1))
+        self._step_2 = int(meta.get("step_2", self._step_2))
+        self._cl_total_steps = int(meta.get("cl_total_steps", self._cl_total_steps))
+        self._curr_step = int(meta.get("curr_step", self._curr_step))
+        self._ep_idx_1 = int(getattr(self.buffer, "num_eps", 0))
+        self._ep_idx_2 = int(getattr(self.buffer_glob, "num_eps", 0))
+        self.agent.model.set_pi_mode("single")
+        self.agent.optim_mode = "single"
+        print(
+            "Resume state loaded: "
+            f"task_idx={self._curr_task_idx}, step_1={self._step_1}, "
+            f"step_2={self._step_2}, cl_total_steps={self._cl_total_steps}, "
+            f"single_eps={self.buffer.num_eps}, global_eps={self.buffer_glob.num_eps}."
+        )
+        return True
+
+    def _finish_resumed_single_stage_task(self):
+        self.agent.model.set_pi_mode("single")
+        self.agent.optim_mode = "single"
+        self._reset_buffer(self._curr_task_idx)
+
+        self.agent.model.set_pi_mode("single")
+        self.agent.optim_mode = "single"
+        self._curr_step = 0
+        self._train_global(self._curr_task_idx)
+        self._curr_task_idx += 1
+
+    def train_single_policy_global_replay(self):
+        """
+        Continual learning with one policy network and the same global replay phase.
+        - Use the single-policy branch for online collection and replay consolidation.
+        - Keep task->global replay transfer unchanged.
+        - Run global replay updates on the same policy/Q nets instead of _pi_glob.
+        - Keep single-stage eval on the current task; use glob_eval for seen-task eval.
+        """
+        if not getattr(self.cfg, "use_glob_buffer", False):
+            raise ValueError(
+                "single_policy_global_replay requires `use_glob_buffer=true`."
+            )
+
+        self.agent.model.set_pi_mode("single")
+        self.agent.optim_mode = "single"
+
+        resumed_single_stage = self._load_single_stage_checkpoint()
+        if resumed_single_stage:
+            self._finish_resumed_single_stage_task()
+
+        while self._curr_task_idx < len(self.tasks):
+            task = self.tasks[self._curr_task_idx]
+            print(
+                f"Starting task {self._curr_task_idx} ({task}), training for {self.cfg.s_steps} iterations..."
+            )
+
+            self.agent.model.set_pi_mode("single")
+            self.agent.optim_mode = "single"
+
+            self._curr_step = 0
+            self._train_single(task, self._curr_task_idx)
+            self._maybe_save_single_stage_checkpoint(task, self._curr_task_idx)
+
+            self._reset_buffer(self._curr_task_idx)
+
+            self.agent.model.set_pi_mode("single")
+            self.agent.optim_mode = "single"
+            self._curr_step = 0
+            self._train_global(self._curr_task_idx)
+
+            self._curr_task_idx += 1
+
+        if getattr(self.cfg, "glob_eval_mpc_policy", True):
+            final_eval_metrics = self.eval(mode="all")
+            final_eval_metrics.update(self.common_metrics(mode="glob_all"))
+            self.logger.log(final_eval_metrics, "glob_eval")
+            self._record_continual_eval_snapshot(
+                final_eval_metrics,
+                phase="final_all_eval",
+                active_env=len(self.tasks) - 1,
+            )
+
+        if getattr(self.cfg, "glob_eval_policy_only", False):
+            final_eval_metrics_policy = self.eval(mode="all", force_policy=True)
+            final_eval_metrics_policy.update(self.common_metrics(mode="glob_all"))
+            self.logger.log(final_eval_metrics_policy, "glob_eval_policy_only")
+
+        self.logger.finish(self.agent)
+
     def train(self):
         """Train a TD-MPC2 agent."""
         assert self.cfg.multitask and self.cfg.task in {
@@ -757,11 +931,17 @@ class OnlineContinualTrainer(
             "no_global_pi_replay",
         }:
             self.train_single_no_global(pi_replay_with_glob=True)
+        elif self.curr_exp in {
+            "single_policy_global_replay",
+            "one_policy_global_replay",
+        }:
+            self.train_single_policy_global_replay()
         else:
             raise ValueError(
                 f"Unknown continual_learning_exp: {self.curr_exp}. "
                 "Supported values: complete, reset_per_task, "
-                "single_no_global, single_no_global_pi_replay."
+                "single_no_global, single_no_global_pi_replay, "
+                "single_policy_global_replay."
             )
 
         print("Continual training completed.")

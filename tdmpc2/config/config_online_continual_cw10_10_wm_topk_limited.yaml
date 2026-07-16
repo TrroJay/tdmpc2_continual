@@ -143,8 +143,9 @@ dynamic_maintain_full_update: true
 # replay transfer (task buffer -> global buffer)
 replay_transfer_num_episodes: 500
 replay_transfer_strategy: world_model_score_topk # first_n | reservoir | first_last | return_value_stratified | world_model_score_topk
-replay_wm_score_weights: [0.4, 0.2, 0.4] # dynamics, reward, q_uncertainty
+replay_wm_score_weights: [0.2, 0.4, 0.4] # dynamics, reward, q_uncertainty
 replay_wm_score_chunk_eps: 128
+replay_wm_q_uncertainty: js # scalar_var | js
 replay_balance_when_full: true
 replay_eviction_strategy: random_within_task
 replay_append_if_space: true

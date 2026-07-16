@@ -153,6 +153,37 @@ class ContinualReplayMixin:
         ranks[order] = torch.linspace(0.0, 1.0, n, device=values.device)
         return ranks
 
+    def _q_uncertainty_from_logits(self, q_logits):
+        """
+        Convert Q ensemble logits to a per-transition disagreement score.
+        q_logits shape: [num_q, batch, num_bins].
+        """
+        uncertainty = (
+            str(getattr(self.cfg, "replay_wm_q_uncertainty", "scalar_var"))
+            .strip()
+            .lower()
+        )
+        if uncertainty in {"scalar_var", "scalar_variance"}:
+            q_values = td_math.two_hot_inv(q_logits.flatten(0, 1), self.cfg).view(
+                self.cfg.num_q, -1
+            )
+            return q_values.var(dim=0, unbiased=False)
+
+        if uncertainty in {"js", "js_divergence"}:
+            q_probs = torch.softmax(q_logits, dim=-1)
+            q_mean = q_probs.mean(dim=0, keepdim=True)
+            eps = 1e-8
+            return (
+                q_probs
+                * (q_probs.clamp_min(eps).log() - q_mean.clamp_min(eps).log())
+            ).sum(dim=-1).mean(dim=0)
+
+        raise ValueError(
+            "replay_wm_q_uncertainty must be one of "
+            "{scalar_var, scalar_variance, js, js_divergence}. "
+            f"Got {uncertainty}."
+        )
+
     @torch.no_grad()
     def _world_model_episode_metrics(self, td_seq):
         """
@@ -205,10 +236,7 @@ class ContinualReplayMixin:
             )
 
             q_logits = model.Q(z_curr_flat, action_flat, task_flat, return_type="all")
-            q_values = td_math.two_hot_inv(q_logits.flatten(0, 1), self.cfg).view(
-                self.cfg.num_q, -1
-            )
-            q_unc = q_values.var(dim=0, unbiased=False).view(e_chunk, l_minus_1)
+            q_unc = self._q_uncertainty_from_logits(q_logits).view(e_chunk, l_minus_1)
 
             dyn_parts.append(dyn.mean(dim=1).detach().cpu())
             rew_parts.append(rew.mean(dim=1).detach().cpu())
@@ -250,6 +278,7 @@ class ContinualReplayMixin:
             "World-model top-k replay transfer: "
             f"selected={num_select}/{total_episodes}, "
             f"weights=({w_dyn:.3f},{w_rew:.3f},{w_q:.3f}), "
+            f"q_uncertainty={getattr(self.cfg, 'replay_wm_q_uncertainty', 'scalar_var')}, "
             f"return_mean={selected_returns.mean().item():.3f}, "
             f"score_mean={score[idx].mean().item():.3f}, "
             f"dyn_mean={metrics['dynamics_error'][idx].mean().item():.6f}, "

@@ -149,7 +149,7 @@ class Logger:
         import wandb
 
         exp_name = f"{cfg.exp_name}_{cfg.task}_seed{cfg.seed}"
-        wandb.init(
+        wandb_init_kwargs = dict(
             project=self.project,
             entity=self.entity,
             name=exp_name,
@@ -158,6 +158,13 @@ class Logger:
             dir=self._log_dir,
             config=dataclasses.asdict(cfg),
         )
+        wandb_id = cfg.get("wandb_id", None)
+        if wandb_id not in {None, "", "???"}:
+            wandb_init_kwargs["id"] = str(wandb_id)
+        wandb_resume = cfg.get("wandb_resume", None)
+        if wandb_resume not in {None, "", "???"}:
+            wandb_init_kwargs["resume"] = str(wandb_resume)
+        wandb.init(**wandb_init_kwargs)
 
         print(colored("Logs will be synced with wandb.", "blue", attrs=["bold"]))
 
