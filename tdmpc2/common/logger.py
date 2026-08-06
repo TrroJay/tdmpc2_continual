@@ -31,6 +31,7 @@ CAT_TO_COLOR = {
     "glob_train": "magenta",
     "glob_eval": "cyan",
     "glob_eval_policy_only": "cyan",
+    "all_eval": "cyan",
 }
 
 
@@ -175,8 +176,10 @@ class Logger:
         self._wandb.define_metric("glob_train/*", step_metric="step_2")
         self._wandb.define_metric("glob_eval/*", step_metric="step_2")
         self._wandb.define_metric("glob_eval_policy_only/*", step_metric="step_2")
+        self._wandb.define_metric("all_eval/*", step_metric="all_eval_step")
         self._wandb.define_metric("step_1", hidden=True)
         self._wandb.define_metric("step_2", hidden=True)
+        self._wandb.define_metric("all_eval_step", hidden=True)
 
         self._video = (
             VideoRecorder(cfg, self._wandb) if self._wandb and cfg.save_video else None
@@ -497,10 +500,11 @@ class Logger:
             self.save_buffer(buffer, buffer_glob, stage="final")
         except Exception as e:
             print(colored(f"Failed to save buffer: {e}", "red"))
-        try:
-            self.compute_and_save_continual_metrics()
-        except Exception as e:
-            print(colored(f"Failed to compute continual metrics: {e}", "red"))
+        if getattr(self.cfg, "compute_continual_metrics", True):
+            try:
+                self.compute_and_save_continual_metrics()
+            except Exception as e:
+                print(colored(f"Failed to compute continual metrics: {e}", "red"))
         if self._wandb:
             self._wandb.finish()
 
@@ -753,7 +757,7 @@ class Logger:
         """
         Args:
                 d: dict of metrics to log
-                category: one of 'pretrain', 'train', 'eval', 'glob_train', 'glob_eval', 'glob_eval_policy_only'
+                category: one of 'pretrain', 'train', 'eval', 'glob_train', 'glob_eval', 'glob_eval_policy_only', 'all_eval'
         """
         assert category in CAT_TO_COLOR.keys(), f"invalid category: {category}"
         if self._wandb:
@@ -769,6 +773,8 @@ class Logger:
                 _d["step_1"] = d["iteration"]
             elif category in {"glob_train", "glob_eval", "glob_eval_policy_only"}:
                 _d["step_2"] = d["step"]
+            elif category == "all_eval":
+                _d["all_eval_step"] = d["step"]
             for k, v in d.items():
                 _d[category + "/" + k] = v  # category prefix
             self._wandb.log(_d)  #

@@ -1,3 +1,5 @@
+import csv
+import gc
 import json
 import os
 from copy import deepcopy
@@ -50,12 +52,15 @@ class OnlineContinualTrainer(
             ), f"Checkpoint {self.cfg.agent_path} not found! Must be a valid filepath."
             self.agent.load_adapted_net(self.cfg.agent_path)
 
-        replay_transfer_strategy, replay_transfer_num = self._get_replay_transfer_cfg()
-        print(
-            "Replay transfer config: "
-            f"strategy={replay_transfer_strategy}, "
-            f"num_episodes={replay_transfer_num}"
-        )
+        if getattr(self.cfg, "use_glob_buffer", False):
+            replay_transfer_strategy, replay_transfer_num = self._get_replay_transfer_cfg()
+            print(
+                "Replay transfer config: "
+                f"strategy={replay_transfer_strategy}, "
+                f"num_episodes={replay_transfer_num}"
+            )
+        else:
+            print("Global replay transfer disabled.")
 
         self._init_buffer()
 
@@ -100,6 +105,29 @@ class OnlineContinualTrainer(
                 elapsed_time=elapsed_time,
                 steps_per_second=return_step / elapsed_time,
             )
+
+    def all_eval_metrics(self):
+        """Return metrics for unified all-eval x-axis across task training."""
+        elapsed_time = time() - self._start_time
+        active_idx = min(self._curr_task_idx, len(self.tasks) - 1)
+        all_eval_step = active_idx * int(self.cfg.s_steps) + self._curr_step
+        return dict(
+            step=all_eval_step,
+            episode=self._ep_idx_1,
+            elapsed_time=elapsed_time,
+            steps_per_second=all_eval_step / elapsed_time if elapsed_time > 0 else 0.0,
+        )
+
+    def _all_eval_enabled(self):
+        return bool(getattr(self.cfg, "all_eval_enable", False))
+
+    def _log_all_eval(self):
+        if not self._all_eval_enabled():
+            return
+        eval_metrics = self.eval(mode="glob")
+        eval_metrics.update(self.all_eval_metrics())
+        self.logger.log(eval_metrics, "all_eval")
+        self._record_continual_eval_snapshot(eval_metrics, phase="all_eval")
 
     def _eval(self, tasks, force_policy=False, avg_seen_only=False):
         results = dict()
@@ -197,8 +225,18 @@ class OnlineContinualTrainer(
 
     def _reset_networks(self, mode="single"):
         if mode == "single":
-            # self.agent.model.reset_q_network()
             self.agent.model.set_pi_mode("single")
+            if (
+                getattr(self.agent.model, "dual_q_network", False)
+                and getattr(self.cfg, "single_q_init", "copy_global") == "copy_global"
+            ):
+                self.agent.model.copy_global_q_to_single()
+                if hasattr(self.agent, "reset_q_optim_state"):
+                    self.agent.reset_q_optim_state("single")
+            elif getattr(self.cfg, "single_q_init", "copy_global") == "reset":
+                self.agent.model.reset_q_network()
+                if hasattr(self.agent, "reset_q_optim_state"):
+                    self.agent.reset_q_optim_state("single")
             self.agent.model.reset_pi_network()
             self.agent.reset_pi_optim(mode="single")
         elif mode == "glob":
@@ -208,6 +246,20 @@ class OnlineContinualTrainer(
             self.agent.reset_pi_optim(mode="glob")
         elif mode == "all":
             self.agent = self.agent.__class__(self.cfg)
+
+    def _transfer_current_buffer_to_global(self, task_idx):
+        old_pi_mode = getattr(self.agent.model, "pi_mode", "single")
+        use_single_scoring = bool(
+            getattr(self.agent.model, "dual_q_network", False)
+            and getattr(self.cfg, "replay_transfer_use_single_q", True)
+        )
+        if use_single_scoring:
+            self.agent.model.set_pi_mode("single")
+        try:
+            self._reset_buffer(task_idx)
+        finally:
+            if use_single_scoring:
+                self.agent.model.set_pi_mode(old_pi_mode)
 
     def to_td(self, obs, action=None, reward=None, terminated=None, task=None):
         """Creates a TensorDict for a new episode."""
@@ -342,6 +394,7 @@ class OnlineContinualTrainer(
                     self._record_continual_eval_snapshot(
                         eval_metrics, phase="single_eval"
                     )
+                    self._log_all_eval()
                     eval_next = False
 
                 if self._curr_step > 0:
@@ -414,17 +467,31 @@ class OnlineContinualTrainer(
                         getattr(self.cfg, "use_dynamic_maintain", False)
                         and task_idx > 0
                     ):
-                        update_mode = (
-                            "dynamic_maintain_pi_replay"
-                            if self._single_pi_replay_with_glob
-                            else "dynamic_maintain"
-                        )
-                        _train_metrics = self.agent.update(
-                            self.buffer,
-                            self.buffer_glob,
-                            mode=update_mode,
-                            current_task=task_idx,
-                        )
+                        if (
+                            getattr(self.agent.model, "dual_q_network", False)
+                            and getattr(
+                                self.cfg,
+                                "single_dynamic_model_replay_only",
+                                False,
+                            )
+                        ):
+                            _train_metrics = self.agent.update_current_with_model_replay(
+                                self.buffer,
+                                self.buffer_glob,
+                                current_task=task_idx,
+                            )
+                        else:
+                            update_mode = (
+                                "dynamic_maintain_pi_replay"
+                                if self._single_pi_replay_with_glob
+                                else "dynamic_maintain"
+                            )
+                            _train_metrics = self.agent.update(
+                                self.buffer,
+                                self.buffer_glob,
+                                mode=update_mode,
+                                current_task=task_idx,
+                            )
                     else:
                         _train_metrics = self.agent.update(
                             self.buffer,
@@ -555,6 +622,118 @@ class OnlineContinualTrainer(
             return {str(k): self._checkpoint_meta_value(v) for k, v in value.items()}
         return str(value)
 
+    def _metric_value(self, metrics, key, default=float("nan")):
+        value = metrics.get(key, default)
+        return self._checkpoint_meta_value(value)
+
+    def _release_cuda_memory(self):
+        gc.collect()
+        if not torch.cuda.is_available():
+            return
+        torch.cuda.empty_cache()
+        try:
+            torch.cuda.ipc_collect()
+        except RuntimeError:
+            pass
+
+    def _single_task_baseline_csv_path(self):
+        return self.logger._log_dir / getattr(
+            self.cfg,
+            "single_stage_baseline_csv",
+            "original_tdmpc2_per_task.csv",
+        )
+
+    def _load_single_task_baseline_rows(self):
+        path = self._single_task_baseline_csv_path()
+        if not getattr(self.cfg, "resume", False) or not path.exists():
+            return []
+        with open(path, "r", newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        print(f"Loaded {len(rows)} baseline rows from {path}")
+        return rows
+
+    def _save_single_task_baseline_csv(self, rows):
+        if len(rows) == 0:
+            return
+        path = self._single_task_baseline_csv_path()
+        fieldnames = [
+            "task_idx",
+            "task",
+            "success",
+            "return",
+            "seed",
+            "s_steps",
+            "eval_episodes",
+            "step_1",
+            "episode",
+        ]
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"Saved single-task TD-MPC2 baseline CSV to {path}")
+
+    def _save_single_task_baseline_checkpoint(self, task, task_idx, eval_metrics):
+        if not getattr(self.cfg, "save_single_stage_checkpoint", False):
+            return
+
+        interval = int(getattr(self.cfg, "single_stage_checkpoint_interval", 2))
+        if interval <= 0:
+            raise ValueError("single_stage_checkpoint_interval must be positive.")
+        if (task_idx + 1) % interval != 0:
+            return
+
+        stage = f"task_{task_idx + 1:02d}"
+        success_key = f"episode_success_t{task_idx}+{task}"
+        reward_key = f"episode_reward_t{task_idx}+{task}"
+        meta = {
+            "phase": "single_stage_reset_per_task_after_eval",
+            "task_idx": int(task_idx),
+            "task_name": str(task),
+            "step_1": int(self._step_1),
+            "step_2": int(self._step_2),
+            "curr_step": int(self._curr_step),
+            "cl_total_steps": int(self._cl_total_steps),
+            "single_buffer_num_eps": int(self.buffer.num_eps)
+            if hasattr(self, "buffer")
+            else 0,
+            "eval_success": self._metric_value(eval_metrics, success_key),
+            "eval_return": self._metric_value(eval_metrics, reward_key),
+        }
+        cfg_keys = (
+            "continual_learning_exp",
+            "s_steps",
+            "s_buffer_size",
+            "batch_size",
+            "update_freq",
+            "update_steps",
+            "eval_episodes",
+            "s_eval_freq",
+            "use_task_embedding",
+            "task_emb_mode",
+            "task_model_dim",
+            "task_head_dim",
+            "task_emb_update_mode",
+            "single_seed_schedule",
+            "single_seed_random_steps",
+            "single_seed_global_steps",
+            "single_seed_use_global_policy",
+            "use_dynamic_maintain",
+            "use_glob_buffer",
+        )
+        for key in cfg_keys:
+            if hasattr(self.cfg, key):
+                meta[key] = self._checkpoint_meta_value(getattr(self.cfg, key))
+
+        self.logger.save_single_stage_checkpoint(
+            stage=stage,
+            agent=self.agent,
+            buffer=self.buffer if hasattr(self, "buffer") else None,
+            buffer_glob=None,
+            meta=meta,
+            save_optimizer=bool(getattr(self.cfg, "save_optimizer", True)),
+        )
+
     def _maybe_save_single_stage_checkpoint(self, task, task_idx):
         if not getattr(self.cfg, "save_single_stage_checkpoint", False):
             return
@@ -625,6 +804,8 @@ class OnlineContinualTrainer(
                 if getattr(self.cfg, "global_bc_enable", False):
                     self.agent.snapshot_old_global_teacher()
                 self._reset_networks("single")
+            elif getattr(self.agent.model, "dual_q_network", False):
+                self._reset_networks("single")
 
             self._curr_step = 0
             self._train_single(task, self._curr_task_idx)
@@ -644,9 +825,9 @@ class OnlineContinualTrainer(
                         self.buffer_glob if hasattr(self, "buffer_glob") else None
                     ),
                 )
-                self._reset_buffer(self._curr_task_idx)
+                self._transfer_current_buffer_to_global(self._curr_task_idx)
             else:
-                self._reset_buffer(self._curr_task_idx)
+                self._transfer_current_buffer_to_global(self._curr_task_idx)
 
                 self._curr_step = 0
                 self._train_global(self._curr_task_idx)
@@ -703,12 +884,93 @@ class OnlineContinualTrainer(
 
         self.logger.finish(self.agent)
 
+    def train_single_stage_reset_per_task(self):
+        """Train each task independently with the continual single-stage code path."""
+        if getattr(self.cfg, "use_glob_buffer", False):
+            raise ValueError(
+                "single_stage_reset_per_task should set `use_glob_buffer=false`."
+            )
+        if getattr(self.cfg, "use_dynamic_maintain", False):
+            raise ValueError(
+                "single_stage_reset_per_task should set `use_dynamic_maintain=false`."
+            )
+
+        baseline_rows = self._load_single_task_baseline_rows()
+        completed_task_ids = {
+            int(row["task_idx"])
+            for row in baseline_rows
+            if str(row.get("task_idx", "")).isdigit()
+        }
+        while self._curr_task_idx in completed_task_ids:
+            self._curr_task_idx += 1
+        if baseline_rows:
+            last_step = max(
+                int(float(row.get("step_1", 0) or 0))
+                for row in baseline_rows
+            )
+            self._step_1 = max(self._step_1, last_step)
+            self._cl_total_steps = max(self._cl_total_steps, last_step)
+
+        while self._curr_task_idx < len(self.tasks):
+            task = self.tasks[self._curr_task_idx]
+            print(
+                f"Starting independent single-stage task {self._curr_task_idx} ({task}), "
+                f"training for {self.cfg.s_steps} iterations..."
+            )
+
+            if self._curr_task_idx > 0:
+                self._reset_networks("all")
+                self._init_buffer()
+                self._release_cuda_memory()
+
+            self.agent.model.set_pi_mode("single")
+            self.agent.optim_mode = "single"
+            self._curr_step = 0
+            self._train_single(task, self._curr_task_idx)
+
+            eval_metrics = self.eval(mode="single")
+            eval_metrics.update(self.common_metrics("single_all"))
+            self.logger.log(eval_metrics, "eval")
+            self._record_continual_eval_snapshot(
+                eval_metrics,
+                phase="single_stage_reset_eval",
+                active_env=self._curr_task_idx,
+            )
+
+            success_key = f"episode_success_t{self._curr_task_idx}+{task}"
+            reward_key = f"episode_reward_t{self._curr_task_idx}+{task}"
+            baseline_rows.append(
+                {
+                    "task_idx": int(self._curr_task_idx),
+                    "task": str(task),
+                    "success": self._metric_value(eval_metrics, success_key),
+                    "return": self._metric_value(eval_metrics, reward_key),
+                    "seed": int(self.cfg.seed),
+                    "s_steps": int(self.cfg.s_steps),
+                    "eval_episodes": int(self.cfg.eval_episodes),
+                    "step_1": int(self._step_1),
+                    "episode": int(self._ep_idx_1),
+                }
+            )
+            self._save_single_task_baseline_csv(baseline_rows)
+            self._save_single_task_baseline_checkpoint(
+                task, self._curr_task_idx, eval_metrics
+            )
+
+            self._curr_task_idx += 1
+
+        self.logger.finish(self.agent)
+
     def train_single_no_global(self, pi_replay_with_glob=False):
         """
         Continual learning with a single policy network only.
         - Do not reset policy network when switching tasks.
         - Skip global policy integration stage entirely.
         """
+        strict_no_replay = getattr(self, "curr_exp", "") in {"finetune_no_replay", "fine_tuning_no_replay"}
+        if strict_no_replay and getattr(self.cfg, "use_glob_buffer", False):
+            raise ValueError("finetune_no_replay should set `use_glob_buffer=false`.")
+
         # Ensure online/single policy branch is active for the whole run.
         self.agent.model.set_pi_mode("single")
         self.agent.optim_mode = "single"
@@ -726,7 +988,9 @@ class OnlineContinualTrainer(
             self.cfg.use_dynamic_maintain = True
             self._single_pi_replay_with_glob = True
 
-        self._eval_seen_tasks_in_single = True
+        self._eval_seen_tasks_in_single = bool(
+            getattr(self.cfg, "single_eval_seen_tasks", not strict_no_replay)
+        )
         try:
             for task in self.tasks:
                 print(
@@ -743,8 +1007,12 @@ class OnlineContinualTrainer(
                 self._curr_task_idx += 1
 
             final_eval_metrics = self.eval(mode="all")
-            final_eval_metrics.update(self.common_metrics("single_all"))
-            self.logger.log(final_eval_metrics, "eval")
+            if strict_no_replay and self._all_eval_enabled():
+                final_eval_metrics.update(self.all_eval_metrics())
+                self.logger.log(final_eval_metrics, "all_eval")
+            else:
+                final_eval_metrics.update(self.common_metrics("single_all"))
+                self.logger.log(final_eval_metrics, "eval")
             self._record_continual_eval_snapshot(
                 final_eval_metrics,
                 phase="final_all_eval",
@@ -920,9 +1188,16 @@ class OnlineContinualTrainer(
         elif self.curr_exp == "reset_per_task":
             self.train_reset_per_task()
         elif self.curr_exp in {
+            "single_stage_reset_per_task",
+            "original_tdmpc2_per_task",
+        }:
+            self.train_single_stage_reset_per_task()
+        elif self.curr_exp in {
             "single_no_global",
             "single_policy_no_global",
             "no_global",
+            "finetune_no_replay",
+            "fine_tuning_no_replay",
         }:
             self.train_single_no_global()
         elif self.curr_exp in {
@@ -940,7 +1215,8 @@ class OnlineContinualTrainer(
             raise ValueError(
                 f"Unknown continual_learning_exp: {self.curr_exp}. "
                 "Supported values: complete, reset_per_task, "
-                "single_no_global, single_no_global_pi_replay, "
+                "single_stage_reset_per_task, single_no_global, "
+                "finetune_no_replay, single_no_global_pi_replay, "
                 "single_policy_global_replay."
             )
 

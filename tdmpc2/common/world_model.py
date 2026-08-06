@@ -113,20 +113,19 @@ class WorldModel(nn.Module):
         self._pi_glob = layers.mlp(
             cfg.latent_dim + effective_head_task_dim, 2 * [cfg.mlp_dim], 2 * cfg.action_dim
         )
-        self._Qs = layers.Ensemble(
-            [
-                layers.mlp(
-                    cfg.latent_dim + cfg.action_dim + effective_head_task_dim,
-                    2 * [cfg.mlp_dim],
-                    max(cfg.num_bins, 1),
-                    dropout=cfg.dropout,
-                )
-                for _ in range(cfg.num_q)
-            ]
-        )
+        self.dual_q_network = bool(getattr(cfg, "dual_q_network", False))
+        self.q_mode = "single"
+        if self.dual_q_network:
+            self._Qs_single = self._make_q_ensemble(effective_head_task_dim)
+            self._Qs_glob = self._make_q_ensemble(effective_head_task_dim)
+        else:
+            self._Qs = self._make_q_ensemble(effective_head_task_dim)
 
         self.apply(init.weight_init)
-        init.zero_([self._reward[-1].weight, self._Qs.params["2", "weight"]])
+        init.zero_(
+            [self._reward[-1].weight]
+            + [self._q_module(mode).params["2", "weight"] for mode in self._q_modes()]
+        )
 
         self.register_buffer("log_std_min", torch.tensor(cfg.log_std_min))
         self.register_buffer(
@@ -137,24 +136,72 @@ class WorldModel(nn.Module):
         self.episode_step = 0
         self.pi_mode = "single"
 
-    def init(self):
-        # Create params
-        self._detach_Qs_params = TensorDictParams(self._Qs.params.data, no_convert=True)
-        self._target_Qs_params = TensorDictParams(
-            self._Qs.params.data.clone(), no_convert=True
+    def _make_q_ensemble(self, effective_head_task_dim):
+        return layers.Ensemble(
+            [
+                layers.mlp(
+                    self.cfg.latent_dim + self.cfg.action_dim + effective_head_task_dim,
+                    2 * [self.cfg.mlp_dim],
+                    max(self.cfg.num_bins, 1),
+                    dropout=self.cfg.dropout,
+                )
+                for _ in range(self.cfg.num_q)
+            ]
         )
 
-        # Create modules
-        with self._detach_Qs_params.data.to("meta").to_module(self._Qs.module):
-            self._detach_Qs = deepcopy(self._Qs)
-            self._target_Qs = deepcopy(self._Qs)
+    def _q_modes(self):
+        return ("single", "glob") if self.dual_q_network else ("shared",)
 
-        # Assign params to modules
-        # We do this strange assignment to avoid having duplicated tensors in the state-dict -- working on a better API for this
-        delattr(self._detach_Qs, "params")
-        self._detach_Qs.__dict__["params"] = self._detach_Qs_params
-        delattr(self._target_Qs, "params")
-        self._target_Qs.__dict__["params"] = self._target_Qs_params
+    def _q_attr_suffix(self, mode=None):
+        if not self.dual_q_network:
+            return ""
+        mode = self.q_mode if mode is None else mode
+        assert mode in {"single", "glob"}
+        return f"_{mode}"
+
+    def _q_module(self, mode=None):
+        if not self.dual_q_network:
+            return self._Qs
+        return getattr(self, f"_Qs{self._q_attr_suffix(mode)}")
+
+    def _detach_q_module(self, mode=None):
+        return getattr(self, f"_detach_Qs{self._q_attr_suffix(mode)}")
+
+    def _target_q_module(self, mode=None):
+        return getattr(self, f"_target_Qs{self._q_attr_suffix(mode)}")
+
+    def _detach_q_params(self, mode=None):
+        return getattr(self, f"_detach_Qs{self._q_attr_suffix(mode)}_params")
+
+    def _target_q_params(self, mode=None):
+        return getattr(self, f"_target_Qs{self._q_attr_suffix(mode)}_params")
+
+    def q_parameters(self, mode=None):
+        return self._q_module(mode).parameters()
+
+    def init(self):
+        for mode in self._q_modes():
+            suffix = self._q_attr_suffix(mode)
+            qs = self._q_module(mode)
+
+            # Create params
+            detach_params = TensorDictParams(qs.params.data, no_convert=True)
+            target_params = TensorDictParams(qs.params.data.clone(), no_convert=True)
+            setattr(self, f"_detach_Qs{suffix}_params", detach_params)
+            setattr(self, f"_target_Qs{suffix}_params", target_params)
+
+            # Create modules
+            with detach_params.data.to("meta").to_module(qs.module):
+                detach_qs = deepcopy(qs)
+                target_qs = deepcopy(qs)
+
+            # Assign params to modules. This avoids duplicated tensors in the state-dict.
+            delattr(detach_qs, "params")
+            detach_qs.__dict__["params"] = detach_params
+            delattr(target_qs, "params")
+            target_qs.__dict__["params"] = target_params
+            setattr(self, f"_detach_Qs{suffix}", detach_qs)
+            setattr(self, f"_target_Qs{suffix}", target_qs)
 
     def __repr__(self):
         repr = "TD-MPC2 World Model\n"
@@ -167,6 +214,11 @@ class WorldModel(nn.Module):
             "Global Policy prior",
             "Q-functions",
         ]
+        q_repr = (
+            f"single={self._Qs_single}\nGlobal Q-functions: {self._Qs_glob}"
+            if self.dual_q_network
+            else self._Qs
+        )
         for i, m in enumerate(
             [
                 self._encoder,
@@ -175,7 +227,7 @@ class WorldModel(nn.Module):
                 self._termination,
                 self._pi,
                 self._pi_glob,
-                self._Qs,
+                q_repr,
             ]
         ):
             if m == self._termination and not self.cfg.episodic:
@@ -202,6 +254,15 @@ class WorldModel(nn.Module):
         """
         assert mode in {"single", "glob"}
         self.pi_mode = mode
+        if self.dual_q_network:
+            self.set_q_mode(mode)
+
+    def set_q_mode(self, mode):
+        """
+        Set Q-function mode. Only has an effect when `dual_q_network=true`.
+        """
+        assert mode in {"single", "glob"}
+        self.q_mode = mode
 
     def reset_pi_network(self):
         """
@@ -218,8 +279,18 @@ class WorldModel(nn.Module):
         """
         reset_q network when entering a new task
         """
-        self._Qs.apply(init.weight_init)
-        init.zero_([self._Qs.params["2", "weight"]])
+        qs = self._q_module()
+        qs.apply(init.weight_init)
+        init.zero_([qs.params["2", "weight"]])
+        self.init()
+
+    def copy_global_q_to_single(self):
+        """
+        Warm-start single-task Q-functions from the global Q-functions.
+        """
+        if not self.dual_q_network:
+            return
+        self._Qs_single.load_state_dict(self._Qs_glob.state_dict())
         self.init()
 
     def train(self, mode=True):
@@ -227,14 +298,15 @@ class WorldModel(nn.Module):
         Overriding `train` method to keep target Q-networks in eval mode.
         """
         super().train(mode)
-        self._target_Qs.train(False)
+        for mode_name in self._q_modes():
+            self._target_q_module(mode_name).train(False)
         return self
 
     def soft_update_target_Q(self):
         """
         Soft-update target Q-networks using Polyak averaging.
         """
-        self._target_Qs_params.lerp_(self._detach_Qs_params, self.cfg.tau)
+        self._target_q_params().lerp_(self._detach_q_params(), self.cfg.tau)
 
     def _normalize_task(self, task, device):
         if task is None:
@@ -430,11 +502,11 @@ class WorldModel(nn.Module):
 
         z = torch.cat([z, a], dim=-1)
         if target:
-            qnet = self._target_Qs
+            qnet = self._target_q_module()
         elif detach:
-            qnet = self._detach_Qs
+            qnet = self._detach_q_module()
         else:
-            qnet = self._Qs
+            qnet = self._q_module()
         out = qnet(z)
 
         if return_type == "all":

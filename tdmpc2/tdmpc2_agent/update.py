@@ -179,9 +179,10 @@ class TDMPC2UpdateMixin:
         monitor_model_losses=False,
         normalize_reward_loss=False,
         normalize_value_loss=True,
+        skip_value_loss=False,
     ):
         _zs = zs[:-1]
-        qs = self.model.Q(_zs, action, task, return_type="all")
+        qs = None if skip_value_loss else self.model.Q(_zs, action, task, return_type="all")
 
         if monitor_model_losses:
             with torch.no_grad():
@@ -216,12 +217,15 @@ class TDMPC2UpdateMixin:
             )
 
         if not self.cfg.episodic:
-            termination_pred = qs.new_zeros(())
-            termination_loss = qs.new_zeros(())
+            termination_pred = consistency_loss.new_zeros(())
+            termination_loss = consistency_loss.new_zeros(())
 
-        value_loss = self._weighted_value_loss(
-            qs, td_targets, normalize=normalize_value_loss
-        )
+        if skip_value_loss:
+            value_loss = consistency_loss.new_zeros(())
+        else:
+            value_loss = self._weighted_value_loss(
+                qs, td_targets, normalize=normalize_value_loss
+            )
         return {
             "consistency_loss": consistency_loss,
             "reward_loss": reward_loss,
@@ -230,15 +234,17 @@ class TDMPC2UpdateMixin:
             "termination_pred": termination_pred,
         }
 
-    def _total_prediction_loss(self, losses, value_only=False):
+    def _total_prediction_loss(self, losses, value_only=False, skip_value_loss=False):
         if value_only:
             return self.cfg.value_coef * losses["value_loss"]
-        return (
+        total_loss = (
             self.cfg.consistency_coef * losses["consistency_loss"]
             + self.cfg.reward_coef * losses["reward_loss"]
             + self.cfg.termination_coef * losses["termination_loss"]
-            + self.cfg.value_coef * losses["value_loss"]
         )
+        if not skip_value_loss:
+            total_loss = total_loss + self.cfg.value_coef * losses["value_loss"]
+        return total_loss
 
     def _loss_forward(
         self,
@@ -252,10 +258,19 @@ class TDMPC2UpdateMixin:
         value_only=False,
         normalize_reward_loss=False,
         normalize_value_loss=True,
+        skip_value_loss=False,
     ):
-        next_z, td_targets = self._prepare_td_targets(
-            obs, reward, terminated, task, input_is_latent=input_is_latent
-        )
+        if skip_value_loss:
+            if input_is_latent or obs.shape[-1] == self.cfg.latent_dim:
+                next_z = obs[1:]
+            else:
+                with torch.no_grad():
+                    next_z = self.model.encode(obs[1:], task)
+            td_targets = None
+        else:
+            next_z, td_targets = self._prepare_td_targets(
+                obs, reward, terminated, task, input_is_latent=input_is_latent
+            )
         if rollout_no_grad:
             with torch.no_grad():
                 zs, consistency_loss = self._rollout_latents(
@@ -284,8 +299,11 @@ class TDMPC2UpdateMixin:
             monitor_model_losses=value_only,
             normalize_reward_loss=normalize_reward_loss,
             normalize_value_loss=normalize_value_loss,
+            skip_value_loss=skip_value_loss,
         )
-        total_loss = self._total_prediction_loss(losses, value_only=value_only)
+        total_loss = self._total_prediction_loss(
+            losses, value_only=value_only, skip_value_loss=skip_value_loss
+        )
         return (
             total_loss,
             losses["consistency_loss"],
@@ -409,6 +427,8 @@ class TDMPC2UpdateMixin:
         include_termination_stats=True,
         normalize_reward_loss=False,
         normalize_value_loss=True,
+        skip_value_loss=False,
+        loss_coef=1.0,
     ):
         head_task_emb_snapshot = self._snapshot_frozen_head_task_emb(current_task)
         self.optim.zero_grad(set_to_none=True)
@@ -430,6 +450,7 @@ class TDMPC2UpdateMixin:
                     and not value_only
                     and not normalize_reward_loss
                     and normalize_value_loss
+                    and not skip_value_loss
                 )
                 compile_loss = bool(
                     getattr(self.cfg, "compile", False)
@@ -449,6 +470,7 @@ class TDMPC2UpdateMixin:
                     value_only=value_only,
                     normalize_reward_loss=normalize_reward_loss,
                     normalize_value_loss=normalize_value_loss,
+                    skip_value_loss=skip_value_loss,
                 )
                 (
                     total_loss,
@@ -467,6 +489,7 @@ class TDMPC2UpdateMixin:
                     "termination_pred": termination_pred,
                 }
 
+            total_loss = total_loss * float(loss_coef)
             grad_norm = self._apply_model_update(total_loss, current_task=current_task)
             self._restore_frozen_head_task_emb(head_task_emb_snapshot)
 
@@ -570,6 +593,7 @@ class TDMPC2UpdateMixin:
         current_task=None,
         global_update_mode="value_policy_only",
     ):
+        torch.compiler.cudagraph_mark_step_begin()
         batch_size = int(self.cfg.batch_size)
         use_global = (
             buffer_global is not None
@@ -615,6 +639,7 @@ class TDMPC2UpdateMixin:
         Returns:
                 dict: Dictionary of training statistics.
         """
+        torch.compiler.cudagraph_mark_step_begin()
         batch, pi_batch_size = self._mix_current_and_global_batch(
             buffer, buffer_glob, mode
         )
@@ -627,10 +652,48 @@ class TDMPC2UpdateMixin:
         if current_task is not None:
             kwargs["current_task"] = current_task
 
-        torch.compiler.cudagraph_mark_step_begin()
         return self._update(
             batch.obs, batch.action, batch.reward, batch.terminated, **kwargs
         )
+
+    def update_current_with_model_replay(
+        self,
+        buffer,
+        buffer_glob=None,
+        current_task=None,
+        replay_coef=None,
+    ):
+        """Update current-task value/policy, then replay only world-model losses."""
+        info = self.update(buffer, mode="basic", current_task=current_task)
+        if buffer_glob is None or getattr(buffer_glob, "num_eps", 0) <= 0:
+            return info
+
+        torch.compiler.cudagraph_mark_step_begin()
+        batch = self._sample_batch(buffer_glob)
+        kwargs = {}
+        if batch.task is not None:
+            kwargs["task"] = batch.task
+        if current_task is not None:
+            kwargs["current_task"] = current_task
+        coef = (
+            getattr(self.cfg, "single_model_replay_coef", 1.0)
+            if replay_coef is None
+            else replay_coef
+        )
+        replay_info = self._run_tdmpc_update(
+            batch.obs,
+            batch.action,
+            batch.reward,
+            batch.terminated,
+            update_policy=False,
+            skip_value_loss=True,
+            loss_coef=float(coef),
+            include_termination_stats=False,
+            **kwargs,
+        )
+        for key, value in replay_info.items():
+            info[f"model_replay_{key}"] = value
+        return info
 
     def virtual_update(
         self,
@@ -646,6 +709,7 @@ class TDMPC2UpdateMixin:
         Returns:
                 dict: Dictionary of training statistics.
         """
+        torch.compiler.cudagraph_mark_step_begin()
         batch = self._sample_batch(buffer)
 
         kwargs = {}

@@ -1,0 +1,11 @@
+task_idx,task,baseline_success_mean,baseline_success_std,baseline_num_seeds
+0,mw-hammer,1.0,0.0,3
+1,mw-push-wall,1.0,0.0,3
+2,mw-faucet-close,1.0,0.0,3
+3,mw-push-back,0.31666666666666665,0.5484827557301444,3
+4,mw-stick-pull,0.9666666666666667,0.05773502691896256,3
+5,mw-handle-press-side,1.0,0.0,3
+6,mw-push,0.9833333333333334,0.028867513459481322,3
+7,mw-shelf-place,0.5333333333333333,0.47258156262526085,3
+8,mw-window-close,1.0,0.0,3
+9,mw-peg-unplug-side,1.0,0.0,3

@@ -91,7 +91,7 @@ single_stage_checkpoint_interval: 2
 save_optimizer: true
 resume: false
 resume_single_stage_checkpoint: null
-resume_load_optimizer: true
+resume_load_optimizer: false # optimizer state can be incompatible across resumed CUDA contexts
 seed: 1
 
 # convenience
@@ -130,7 +130,7 @@ buffer_size: 1 # fake
 use_glob_buffer: true
 glob_buffer_size: 220_000
 glob_steps: 50_000
-s_buffer_size: 220_000
+s_buffer_size: 1020_000
 s_steps: 200_000
 
 # single evaluation

@@ -37,7 +37,7 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
                         else []
                     )
                 },
-                {"params": self.model._Qs.parameters()},
+                {"params": self._q_parameters()},
                 {"params": self._task_embedding_parameters()},
             ],
             lr=self.cfg.lr,
@@ -100,6 +100,19 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
 
     def clear_old_global_teacher(self):
         self._old_global_teacher = None
+
+    def _q_parameters(self):
+        if getattr(self.model, "dual_q_network", False):
+            return list(self.model.q_parameters("single")) + list(
+                self.model.q_parameters("glob")
+            )
+        return list(self.model.q_parameters())
+
+    def reset_q_optim_state(self, mode):
+        if not getattr(self.model, "dual_q_network", False):
+            return
+        for param in self.model.q_parameters(mode):
+            self.optim.state.pop(param, None)
 
     def _task_embedding_parameters(self):
         params = []
@@ -236,6 +249,30 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
         torch.save(checkpoint, fp)
 
 
+
+    def _move_optimizer_state_to_param_device(self, optimizer):
+        """Ensure loaded optimizer state matches current parameter devices."""
+        for group in optimizer.param_groups:
+            for param in group.get("params", []):
+                state = optimizer.state.get(param, None)
+                if not state:
+                    continue
+                for key, value in list(state.items()):
+                    if not torch.is_tensor(value):
+                        continue
+                    target_dtype = value.dtype
+                    if value.is_floating_point() and key in {
+                        "exp_avg",
+                        "exp_avg_sq",
+                        "max_exp_avg_sq",
+                    }:
+                        target_dtype = param.dtype
+                    state[key] = value.to(
+                        device=param.device,
+                        dtype=target_dtype,
+                        non_blocking=True,
+                    )
+
     def load_training_state(self, fp, load_optimizer=True):
         """
         Load model weights and optimizer state saved by save_training_state.
@@ -267,6 +304,9 @@ class TDMPC2(TDMPC2PlanningMixin, TDMPC2UpdateMixin, torch.nn.Module):
                 self.glob_pi_optim.load_state_dict(checkpoint["glob_pi_optimizer"])
             if "scaler" in checkpoint:
                 self.scaler.load_state_dict(checkpoint["scaler"])
+            self._move_optimizer_state_to_param_device(self.optim)
+            self._move_optimizer_state_to_param_device(self.pi_optim)
+            self._move_optimizer_state_to_param_device(self.glob_pi_optim)
 
     def load(self, fp):
         """
