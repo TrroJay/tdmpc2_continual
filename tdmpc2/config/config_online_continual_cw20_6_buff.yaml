@@ -74,10 +74,10 @@ dropout: 0.01
 simnorm_dim: 8
 
 # logging
-wandb_project: tdmpc2-continual
-wandb_entity: trrojay-nju
+wandb_project: none
+wandb_entity: none
 wandb_silent: false
-enable_wandb: true
+enable_wandb: false
 save_csv: true
 
 # misc

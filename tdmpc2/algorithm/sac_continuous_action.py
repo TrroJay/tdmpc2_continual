@@ -3,6 +3,7 @@ import os
 import random
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 import gymnasium as gym
 import numpy as np
@@ -26,13 +27,13 @@ class Args:
     """if toggled, `torch.backends.cudnn.deterministic=False`"""
     cuda: bool = True
     """if toggled, cuda will be enabled by default"""
-    track: bool = True
+    track: bool = False
     """if toggled, this experiment will be tracked with Weights and Biases"""
-    wandb_project_name: str = "tdmpc2-metaworld"
+    wandb_project_name: Optional[str] = None
     """the wandb's project name"""
-    wandb_entity: str = "trrojay-nju"
+    wandb_entity: Optional[str] = None
     """the entity (team) of wandb's project"""
-    wandb_group: str = "SAC_baseline_seed1337"
+    wandb_group: Optional[str] = None
     capture_video: bool = False
     """whether to capture videos of the agent performances (check out `videos` folder)"""
 

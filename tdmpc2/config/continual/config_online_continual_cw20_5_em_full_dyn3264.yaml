@@ -72,10 +72,10 @@ dropout: 0.01
 simnorm_dim: 8
 
 # logging
-wandb_project: tdmpc2-continual
-wandb_entity: trrojay-nju
+wandb_project: none
+wandb_entity: none
 wandb_silent: false
-enable_wandb: true
+enable_wandb: false
 save_csv: true
 
 # misc
@@ -146,6 +146,5 @@ real_data_ratio: 1
 # episode selection
 use_epi_select: false
 selected_epi_num: 1_000
-# old_agent_path: "/root/bayes-tmp/liaoyuan/tdmpc2_continual_diff/tdmpc2/logs/mw-push-wall/1/On_S_C_mt2_push-wall__dynamic_no-Q_select_6/checkpoints/stage_200000/agent_200000.pt"
 
 num_samplers: 4

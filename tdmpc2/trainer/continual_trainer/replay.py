@@ -265,12 +265,14 @@ class ContinualReplayMixin:
             )
         w_dyn, w_rew, w_q = [float(w) for w in weights]
 
+        # 每条轨迹分别计算三项指标的相对排名，再加权，避免原始量纲主导筛选。
         metrics = self._world_model_episode_metrics(td_seq)
         dyn_rank = self._rank_normalize(metrics["dynamics_error"])
         rew_rank = self._rank_normalize(metrics["reward_error"])
         q_rank = self._rank_normalize(metrics["q_uncertainty"])
         score = w_dyn * dyn_rank + w_rew * rew_rank + w_q * q_rank
 
+        # 先按分数选出轨迹，再恢复它们在候选集中的顺序。
         idx = torch.topk(score, k=num_select).indices.sort().values
         returns = torch.nan_to_num(td_seq["reward"], nan=0.0).sum(dim=1).flatten().cpu()
         selected_returns = returns[idx]
@@ -332,6 +334,7 @@ class ContinualReplayMixin:
         index_device = td_seq.device
         if index_device is None:
             index_device = td_seq["obs"].device
+        # reservoir 在任务结束时从候选轨迹中一次性无放回抽样。
         idx = torch.randperm(total_episodes, device=index_device)[:num_select]
         idx = idx.sort().values
         return td_seq[idx]

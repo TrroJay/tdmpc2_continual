@@ -71,16 +71,10 @@ def make_env(cfg):
 
     else:
         env = None
-        # for fn in [make_dm_control_env, make_maniskill_env, make_metaworld_env, make_myosuite_env, make_mujoco_env]:
-        # 	try:
-        # 		env = fn(cfg)
-        # 	except ValueError:
-        # 		pass
+        # 当前实验只创建 Meta-World 环境。多任务包装器也逐个调用此分支。
         for fn in [make_metaworld_env]:
             try:
-                # print("Trying:", fn)
                 env = fn(cfg)
-                # print("Success:", env)
             except ValueError as e:
                 print("Failed with ValueError:", e)
         if env is None:

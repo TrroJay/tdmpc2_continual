@@ -5,13 +5,16 @@ tdmpc2/wandb/
 tdmpc2/algorithm/runs/
 tdmpc2/algorithm/wandb/
 tdmpc2/checkpoints/
+tdmpc2/analysis_outputs/
 
-# HPC
-nautilus/*.yaml
-*.key
+# Local editor, OS and simulation files
+.vscode/
+__MACOSX/
+.DS_Store
+._*
+MUJOCO_LOG.TXT
 
-# HPC
-nautilus/*.yaml
+# Local keys
 *.key
 
 # Byte-compiled / optimized / DLL files

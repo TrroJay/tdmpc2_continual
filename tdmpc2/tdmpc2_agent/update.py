@@ -94,6 +94,7 @@ class TDMPC2UpdateMixin:
         n_glob = max(0, min(batch_size, int(batch_size * ratio_mix)))
         n_curr = batch_size - n_glob
 
+        # 当前任务样本放在前面。仅用当前任务更新策略时，_policy_update_info 按此前缀切片。
         parts = [self._slice_batch(batch, n_curr)]
         if n_glob > 0:
             parts.append(self._slice_batch(self._sample_batch(buffer_glob), n_glob))

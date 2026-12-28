@@ -168,6 +168,7 @@ TASK_SET = {
         "mw-window-close",
         "mw-peg-unplug-side",
     ],
+    # CW20 将 CW10 的任务顺序重复两轮。评估和回放按索引区分同名任务。
     "CW20": [
         "mw-hammer",
         "mw-push-wall",
@@ -190,11 +191,4 @@ TASK_SET = {
         "mw-window-close",
         "mw-peg-unplug-side",
     ],
-    # "CW5": [
-    #     "mw-hammer",
-    #     "mw-faucet-close",
-    #     "mw-push",
-    #     "mw-stick-pull",
-    #     "mw-handle-press-side",
-    # ],
 }

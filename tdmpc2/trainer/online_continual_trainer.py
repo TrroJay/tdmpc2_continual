@@ -498,18 +498,7 @@ class OnlineContinualTrainer(
                             mode="basic",
                             current_task=task_idx,
                         )
-                    # if (
-                    #     getattr(self.cfg, "use_dynamic_maintain", False)
-                    #     and task_idx > 0
-                    # ):
-                    #     _dynamic_maintain_metrics = self.agent.update(
-                    #         self.buffer_glob, mode="dynamic_maintain"
-                    #     )
-                # todo:
                 train_metrics_all.update(_train_metrics)
-
-                # if getattr(self.cfg, "use_dynamic_maintain", False) and task_idx > 0:
-                #     dynamic_maintain_metrics.update(_dynamic_maintain_metrics)
 
             # Save checkpoint periodically, Save only when training single policy
             if (
@@ -791,9 +780,7 @@ class OnlineContinualTrainer(
         )
 
     def train_complete(self):
-
-        # tasks here have been set to names of continual tasks
-
+        # 每个任务先在线采样和训练，再进入全局阶段。阶段检查点位于两者之间。
         for task in self.tasks:
 
             print(
@@ -816,6 +803,7 @@ class OnlineContinualTrainer(
             global_train_replay_mode = str(
                 getattr(self.cfg, "global_train_replay_mode", "global_after_transfer")
             ).strip().lower()
+            # mixed 模式先用当前和历史两个缓冲区训练，再合并。默认顺序相反。
             if global_train_replay_mode == "mixed_before_transfer":
                 self._curr_step = 0
                 self._train_global(
@@ -836,8 +824,6 @@ class OnlineContinualTrainer(
                 self.agent.clear_old_global_teacher()
 
             self._curr_task_idx += 1
-
-            # self.logger.log(final_eval_metrics, "eval")
 
         if getattr(self.cfg, "glob_eval_mpc_policy", True):
             final_eval_metrics = self.eval(mode="all")
@@ -1131,6 +1117,7 @@ class OnlineContinualTrainer(
         self.agent.model.set_pi_mode("single")
         self.agent.optim_mode = "single"
 
+        # 单策略实验在全局阶段继续更新同一套策略。恢复时先处理上次尚未合并的任务。
         resumed_single_stage = self._load_single_stage_checkpoint()
         if resumed_single_stage:
             self._finish_resumed_single_stage_task()
